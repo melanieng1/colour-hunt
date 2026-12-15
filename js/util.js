@@ -1,0 +1,166 @@
+// Colour Hunt — data layer. Everything lives on the phone (IndexedDB). No network calls.
+
+export const COLOURS = [
+  ['red', '#D7332B'], ['orange', '#EE7B22'], ['yellow', '#F4C92E'], ['brown', '#7A4E2B'],
+  ['white', '#FFFFFF'], ['black', '#111111'], ['light grey', '#CFCFCF'], ['dark grey', '#555555'],
+  ['light green', '#9BD08A'], ['dark green', '#1F5E3A'], ['light blue', '#9CC7EE'], ['dark blue', '#1F3A6E'],
+  ['light purple', '#C3A9E6'], ['dark purple', '#4B2A7A'], ['light pink', '#F6B7CF'], ['dark pink', '#C2337A'],
+].map(([name, hex]) => ({ name, hex }));
+
+export const FAMILIES = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'brown', 'achromatic'];
+export const FAMILY_DOT = { red: '#E0352B', orange: '#F07F22', yellow: '#F4C92E', green: '#1F5E3A', blue: '#1F3A6E', purple: '#4B2A7A', pink: '#C2337A', brown: '#7A4E2B', achromatic: '#555555' };
+export const HINTS = {
+  'red': 'A post box, a bike light, a ripe tomato.', 'orange': 'A traffic cone, a clementine, autumn leaves.', 'yellow': 'A lemon, road markings, a dandelion.',
+  'brown': 'A wooden door, coffee beans, a worn boot.', 'white': 'A cloud, a painted wall, a daisy.', 'black': 'A railing, a bike tyre, a cat in the shade.',
+  'light grey': 'Pavement, an overcast sky, a pebble.', 'dark grey': 'Wet tarmac, a slate roof, a storm cloud.', 'light green': 'New leaves, a lime, a garden hose.',
+  'dark green': 'A hedge, a park bench, a wine bottle.', 'light blue': 'The morning sky, a hydrangea, faded denim.', 'dark blue': 'Denim, a front door, the sky just after sunset.',
+  'light purple': 'Lavender, wisteria, a dusk cloud.', 'dark purple': 'An aubergine, a plum, a velvet chair.', 'light pink': 'Blossom, a seashell, a sunrise cloud.', 'dark pink': 'A peony, a raspberry, a bright scarf.',
+};
+
+// ---------- dates ----------
+const pad = (n) => String(n).padStart(2, '0');
+export const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const keyDate = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+export const fmt = (k) => { const [y, m, d] = k.split('-'); return `${m}-${d}-${y}`; };               // mm-dd-yyyy
+export const weekday = (k) => keyDate(k).toLocaleDateString('en-US', { weekday: 'long' });
+export const clock = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+export function timeLeft() {
+  const now = new Date(), end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const m = Math.max(0, Math.floor((end - now) / 60000));
+  return `${Math.floor(m / 60)} h ${pad(m % 60)} m left`;
+}
+
+// ---------- the daily colour: the same for everyone on the same calendar date ----------
+function order(cycle) {
+  let s = ((cycle + 1) * 2654435761 + 0x9e3779b9) >>> 0;
+  const rnd = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+  const o = [...Array(16).keys()];
+  for (let i = 15; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; }
+  return o;
+}
+export function colourFor(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  const n = Math.round(Date.UTC(y, m - 1, d) / 864e5), cycle = Math.floor(n / 16), i = ((n % 16) + 16) % 16;
+  const o = order(cycle);
+  if (o[0] === order(cycle - 1)[15]) [o[0], o[1]] = [o[1], o[0]];   // never the same colour two days running
+  return COLOURS[o[i]];
+}
+export const inkOn = (hex) => { const [r, g, b] = rgb(hex); return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#1f2024' : '#ffffff'; };
+
+// ---------- colour maths ----------
+export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+export const toHex = (r, g, b) => '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+export function hsl(hex) {
+  const [r, g, b] = rgb(hex).map((v) => v / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+export function familyOf(hex) {
+  const [h, s, l] = hsl(hex);
+  if (s < 0.12 || l < 0.07 || l > 0.96) return 'achromatic';
+  if (h >= 12 && h < 48 && l < 0.5 && s < 0.75) return 'brown';
+  if (h < 12 || h >= 345) return l > 0.72 ? 'pink' : 'red';
+  if (h < 45) return 'orange';
+  if (h < 70) return 'yellow';
+  if (h < 170) return 'green';
+  if (h < 258) return 'blue';
+  if (h < 300) return 'purple';
+  return 'pink';
+}
+
+// ---------- IndexedDB ----------
+let dbp;
+const open = () => dbp || (dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('colourhunt', 1);
+  r.onupgradeneeded = () => ['kv', 'cards', 'photos', 'swatches'].forEach((s) => r.result.createObjectStore(s));
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+}));
+const tx = async (store, mode, fn) => {
+  const d = await open();
+  return new Promise((res, rej) => { const t = d.transaction(store, mode); const q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error); });
+};
+export const db = {
+  get: (s, k) => tx(s, 'readonly', (o) => o.get(k)),
+  put: (s, k, v) => tx(s, 'readwrite', (o) => o.put(v, k)),
+  del: (s, k) => tx(s, 'readwrite', (o) => o.delete(k)),
+  all: (s) => tx(s, 'readonly', (o) => o.getAll()),
+};
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// ---------- capture date (EXIF DateTimeOriginal) ----------
+export async function captureDate(file) {
+  try {
+    const v = new DataView(await file.slice(0, 512 * 1024).arrayBuffer());
+    if (v.getUint16(0) !== 0xffd8) return null;
+    for (let o = 2; o + 4 < v.byteLength;) {
+      const mk = v.getUint16(o), len = v.getUint16(o + 2);
+      if ((mk & 0xff00) !== 0xff00) break;
+      if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966) return tiffDate(v, o + 10);
+      o += 2 + len;
+    }
+  } catch { /* unreadable: treated as no date */ }
+  return null;
+}
+function tiffDate(v, t) {
+  const le = v.getUint16(t) === 0x4949, u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
+  const ifd = (off) => { const out = {}; for (let i = 0, n = u16(t + off); i < n; i++) { const e = t + off + 2 + i * 12; out[u16(e)] = u32(e + 8); } return out; };
+  const exif = ifd(u32(t + 4))[0x8769]; if (!exif) return null;
+  const tags = ifd(exif), at = tags[0x9003] ?? tags[0x9004]; if (at == null) return null;
+  let s = ''; for (let i = 0; i < 19; i++) s += String.fromCharCode(v.getUint8(t + at + i));
+  const m = s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+  if (!m || m[1] === '0000') return null;
+  return new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+}
+
+// ---------- images ----------
+export async function toSquare(source, { size = 1080, mirror = false } = {}) {
+  let img = source, w, h;
+  if (source instanceof HTMLVideoElement) { w = source.videoWidth; h = source.videoHeight; }
+  else {
+    try { img = await createImageBitmap(source, { imageOrientation: 'from-image' }); }
+    catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(source); }); }
+    w = img.width; h = img.height;
+  }
+  if (!w || !h) throw new Error('unreadable');
+  const s = Math.min(w, h), c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d');
+  if (mirror) { g.translate(size, 0); g.scale(-1, 1); }
+  g.drawImage(img, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size);
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.86));
+}
+const urls = new Map();
+export const photoURL = (p) => { if (!urls.has(p.id)) urls.set(p.id, URL.createObjectURL(p.blob)); return urls.get(p.id); };
+export const dropURL = (id) => { if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); } };
+export const blobToData = (b) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+export const dataToBlob = async (d) => (await fetch(d)).blob();
+export const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+
+// ---------- the exported card: fixed 1080 width and header, only the rows change ----------
+export const EXPORT_H = { 9: 1200, 12: 1560, 15: 1920 };
+export async function renderExport(card, photos, colour) {
+  const W = 1080, H = EXPORT_H[card.size], M = 38, CELL = 324, GAP = 16, TOP = 132;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  try { await Promise.all([document.fonts.load('500 44px Inter'), document.fonts.load('400 30px Inter')]); } catch { /* falls back to system font */ }
+  const rr = (x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  g.fillStyle = colour.hex; rr(M, 62, 36, 36, 10); g.fill(); g.strokeStyle = '#eef0f3'; g.lineWidth = 2; g.stroke();
+  g.textBaseline = 'middle'; g.fillStyle = '#1f2024'; g.font = '500 48px Inter, system-ui, sans-serif'; g.fillText(colour.name, M + 54, 82);
+  const nameW = g.measureText(colour.name).width;
+  g.fillStyle = '#6b7079'; g.font = '400 34px Inter, system-ui, sans-serif';
+  g.fillText('·', M + 54 + nameW + 46, 82); g.fillText(fmt(card.date), M + 54 + nameW + 86, 82);
+  const filled = card.slots.filter(Boolean).length; g.textAlign = 'right'; g.fillText(`${filled}/${card.size}`, W - M, 82); g.textAlign = 'left';
+  for (let i = 0; i < card.size; i++) {
+    const x = M + (i % 3) * (CELL + GAP), y = TOP + Math.floor(i / 3) * (CELL + GAP), p = photos[card.slots[i]];
+    g.save(); rr(x, y, CELL, CELL, 28); g.clip();
+    if (p) g.drawImage(await loadImg(photoURL(p)), x, y, CELL, CELL); else { g.fillStyle = '#f7f8fa'; g.fillRect(x, y, CELL, CELL); }
+    g.restore();
+  }
+  g.fillStyle = '#6b7079'; g.font = '400 24px "JetBrains Mono", ui-monospace, monospace'; g.textAlign = 'right';
+  g.fillText(SITE, W - M, H - (H - TOP - (card.size / 3) * (CELL + GAP) + GAP) / 2);
+  return new Promise((res) => c.toBlob(res, 'image/png'));
+}
+// The address shown on exported cards and in Settings: wherever the app is being served from.
+export const SITE = (location.host + location.pathname).replace(/index\.html$/, '').replace(/\/$/, '');
