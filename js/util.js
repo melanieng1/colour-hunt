@@ -24,9 +24,13 @@ export const keyDate = (k) => { const [y, m, d] = k.split('-').map(Number); retu
 export const fmt = (k) => { const [y, m, d] = k.split('-'); return `${m}-${d}-${y}`; };               // mm-dd-yyyy
 export const weekday = (k) => keyDate(k).toLocaleDateString('en-US', { weekday: 'long' });
 export const clock = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+// The colour day runs from local midnight to local midnight. The target is the start of the next calendar day
+// in the phone's current time zone (built from year, month, day + 1), never "now + 24 hours", so it is right on
+// 23- and 25-hour daylight-saving days and after a change of time zone.
+export const msToMidnight = (now = new Date()) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1) - now;
+export const prevDay = (k) => { const d = keyDate(k); return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)); };
 export function timeLeft() {
-  const now = new Date(), end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const m = Math.max(0, Math.floor((end - now) / 60000));
+  const m = Math.max(0, Math.ceil(msToMidnight() / 60000));      // rounded up, so it reads 0 h 00 m only at midnight itself
   return `${Math.floor(m / 60)} h ${pad(m % 60)} m left`;
 }
 

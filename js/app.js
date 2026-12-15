@@ -1,6 +1,6 @@
-import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, colourFor, inkOn, hsl, familyOf, toHex,
+import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, msToMidnight, prevDay, colourFor, inkOn, hsl, familyOf, toHex,
   db, uid, captureDate, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
-import { markSVG, iconSVG, INK } from './mark.js';
+import { markSVG } from './mark.js';
 
 // ---------- state ----------
 const S = { settings: {}, cards: {}, photos: {}, swatches: [], today: dayKey(), stack: [], online: navigator.onLine, storage: null, installPrompt: null };
@@ -53,15 +53,9 @@ function render() {
   closeSheet();
   const day = colourFor(S.today);
   root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
-  setTabIcon(day.hex);
   root.innerHTML = V[v](p || {});
   window.scrollTo(0, 0);
   if (AFTER[v]) cleanup = AFTER[v](p || {}) || null;
-}
-let tabIconFor = null;                      // the browser-tab icon follows today's colour; it is only replaced when the colour changes
-function setTabIcon(hex) {
-  if (hex === tabIconFor) return; tabIconFor = hex;
-  const link = document.querySelector('link[rel="icon"]'); if (link) link.href = 'data:image/svg+xml,' + encodeURIComponent(iconSVG(hex, { size: 64, round: true }));
 }
 function go(v, p, opts = {}) { if (opts.reset) S.stack = []; if (opts.replace) S.stack.pop(); S.stack.push({ v, p }); render(); }
 function back() { if (S.stack.length > 1) S.stack.pop(); else S.stack = [{ v: 'today' }]; render(); }
@@ -124,9 +118,8 @@ function cardHTML(card, o = {}) {
       const tag = o.newIdx === i ? '<span class="tag">new</span>' : o.sel === i ? '<span class="tag">swap here</span>' : '';
       return `<button class="cell ${cls}" data-a="cell" data-i="${i}" aria-label="Photo in square ${i + 1}"><img class="ph" src="${photoURL(p)}" alt="" draggable="false">${tag}</button>`;
     }
-    if (o.plus && i === ne) return `<button class="cell next plus" data-a="add" data-d="${card.date}" aria-label="Add a photo to square ${i + 1}"><span class="plusin">${ico('plus')}${n === 0 ? 'first find' : ''}</span></button>`;
-    const first = i === ne && n === 0 ? '<span class="first">first find</span>' : '';
-    return `<${o.edit ? 'button' : 'div'} class="cell ${i === ne ? 'next' : ''}" ${o.edit ? `data-a="cell" data-i="${i}" aria-label="Empty square ${i + 1}"` : ''}>${first}</${o.edit ? 'button' : 'div'}>`;
+    if (o.plus && i === ne) return `<button class="cell next plus" data-a="add" data-d="${card.date}" aria-label="Add a photo">${ico('plus')}</button>`;
+    return `<${o.edit ? 'button' : 'div'} class="cell ${i === ne ? 'next' : ''}" ${o.edit ? `data-a="cell" data-i="${i}" aria-label="Empty square ${i + 1}"` : ''}></${o.edit ? 'button' : 'div'}>`;
   }).join('');
   const head = `<span class="sw"></span><span><div class="nm">${col.name}</div><div class="dt">${fmt(card.date)}</div></span><span class="ct">${n}/${card.size}</span>`;
   return `<div class="card ${o.wide ? 'wide' : ''}" style="--c:${col.hex}">${o.headAct ? `<button class="card-head" data-a="${o.headAct}" data-d="${card.date}" aria-label="${o.headLabel}">${head}</button>` : `<div class="card-head">${head}</div>`}<div class="grid ${o.edit ? 'edit' : ''}" data-d="${card.date}">${cells}</div></div>`;
@@ -134,7 +127,7 @@ function cardHTML(card, o = {}) {
 const dayRow = (col, right) => `<div class="dayrow"><div class="orb-40" style="background:${col.hex}"></div><div><div class="name">${col.name}</div><div class="mono">${col.hex}</div></div>${right}</div>`;
 const tiles = (chosen, a) => `<div class="tiles">${[9, 12, 15].map((n) => `<button class="tile" data-a="${a}" data-n="${n}" aria-pressed="${n === chosen}">${ico('check', 'tick')}<span class="mini">${'<i></i>'.repeat(n)}</span><b>${n}</b>${n === chosen ? 'chosen' : 'photos'}</button>`).join('')}</div>`;
 const howSteps = () => `<div class="steps">${[['Everyone gets the same colour', 'A new one arrives every day at midnight.'], ['Fill a card with photos of it', '9, 12 or 15 squares. The card builds itself as you add photos.'], ['Keep it, or share it', 'A finished card is a keepsake. No likes, no scores.']].map(([t, s], i) => `<div class="step"><div class="n">${i + 1}</div><div class="tx"><b>${t}</b><span>${s}</span></div></div>`).join('')}</div>`;
-const appIcon = () => `<span class="appicon" aria-hidden="true">${markSVG(COLOURS[0].hex, { size: 42, ink: INK })}</span>`;   // the installed icon, as it appears on the Home Screen
+const appIcon = () => `<img class="appicon" src="assets/brand/app-icon.svg" width="72" height="72" alt="">`;   // the installed icon, as it appears on the Home Screen
 
 // ---------- 1 · onboarding ----------
 V.welcome = () => `<section class="screen" style="padding-bottom:45px"><p class="step-tag center" style="margin-top:117px">A daily photo game</p><h1 class="word hero">colour<br>hunt</h1><div class="orb-welcome"></div>
@@ -157,7 +150,7 @@ V.allset = () => { const c = colourFor(S.today); return `<section class="screen 
   <p class="grey small" style="padding-top:24px">Today's colour</p>${dayRow(c, '')}<div class="grow"></div>${btn('Choose your card', 'ob', 'next', 'data-v="size"')}</section>`; };
 V.size = (p) => { const n = p.n || S.settings.defaultSize || 15; return `<section class="screen ob"><div class="orb pastel"></div>${top('05 &nbsp;/&nbsp; Your card')}<h1 class="h-xl" style="margin-top:44px">How big is<br>your card?</h1>
   <p class="lead" style="margin:69px 0 57px">Choose how many squares you'd like to fill.</p>${tiles(n, 'obSize')}<div class="note" style="margin-top:40px">Change it whenever you like. If you shrink the card, extra photos wait in a tray. Nothing is deleted.</div><div class="grow"></div>${btn('Start hunting', 'startHunting', 'next', `data-n="${n}"`)}</section>`; };
-V.newday = () => { const y = dayKey(new Date(keyDate(S.today) - 864e5)), yc = S.cards[y]; const kept = yc && filled(yc) > 0;
+V.newday = () => { const y = prevDay(S.today), yc = S.cards[y]; const kept = yc && filled(yc) > 0;
   return `<section class="screen ob">${top()}${revealBody(S.today)}${kept ? `<div class="note" style="margin-top:20px;display:flex;gap:12px;align-items:center"><span class="orb-40" style="background:${colourOf(yc).hex};box-shadow:none"></span><span><b style="color:var(--ink);font-weight:500">Yesterday's ${colourOf(yc).name} card is kept</b><br><span class="small">${filled(yc)} of ${yc.size}${filled(yc) < yc.size ? ' · you can still add photos from that day' : ''}</span></span></div>` : ''}
   <div class="grow"></div>${btn("Start today's card", 'startDay', 'next')}${kept ? btn("See yesterday's card", 'seeYesterday', 'quiet') : ''}</section>`; };
 
@@ -174,9 +167,9 @@ V.today = (p) => {
   ${gentle ? `<p class="gentle">${gentle}</p>` : ''}${card.tray.length ? `<button class="note small" style="width:306px;max-width:100%;margin:18px auto 0;display:block" data-a="edit">Tray · ${card.tray.length} ${card.tray.length === 1 ? 'photo' : 'photos'} · kept with this card</button>` : ''}
   <div class="grow" style="min-height:0"></div><div class="cta-fixed">${btn(label, full ? 'share' : 'add', '', `data-d="${card.date}"`)}</div></section>${island('today')}`;
 };
-AFTER.today = () => { const t = setInterval(() => { const el = document.getElementById('left'); if (el) el.textContent = timeLeft(); }, 20000);
+AFTER.today = () => {
   const off = enableReorder(root.querySelector('.grid'), { onDone: () => { cur().p = {}; render(); } });
-  return () => { clearInterval(t); off(); }; };
+  return off; };
 
 // Long-press a photo (about 0.4 s) to lift it, drag to reorder, release to drop. Only filled squares take part:
 // empty squares, including the "+" square, keep their places. The new order is saved on the card straight away.
@@ -355,7 +348,7 @@ function trayPhotoSheet(id) { const card = todayCard(), e = nextEmpty(card);
 async function trayPlace(id, i) { const card = todayCard(), out = card.slots[i]; card.tray = card.tray.filter((x) => x !== id); if (out) card.tray.push(out); card.slots[i] = id; await saveCard(card); ED.tray = null; ED.msg = out ? 'Swapped in from the tray.' : `Put back in square ${i + 1}.`; render(); }
 
 // ---------- 6 · past (locked) cards ----------
-V.past = (p) => { const card = S.cards[p.date], n = filled(card), open = card.size - n, y = dayKey(new Date(keyDate(S.today) - 864e5)) === p.date;
+V.past = (p) => { const card = S.cards[p.date], n = filled(card), open = card.size - n, y = prevDay(S.today) === p.date;
   return `<section class="screen" style="--day:${colourOf(card).hex};padding-bottom:25px"><div class="orb ambient"></div>${bar(y ? "Yesterday's card" : 'Past card')}<p class="status" style="padding:19px 0 21px">${weekday(p.date)} · Locked at midnight · ${open ? `${open} ${open === 1 ? 'square' : 'squares'} left open` : 'Complete'}</p>
   ${cardHTML(card, { newIdx: p.newIdx, showNext: true })}<div class="grow"></div><div class="stack" style="margin-top:20px;gap:11px">${btn(open ? 'Share' : 'Share card', 'share', '', `data-d="${p.date}"`)}${open ? btn('Add late photo', 'add', 'second', `data-d="${p.date}"`) : ''}</div></section>`; };
 
@@ -489,7 +482,7 @@ const A = {
   obSize: (el) => go('size', { n: +el.dataset.n }, { replace: true }),
   startHunting: async (el) => { S.settings.onboarded = true; S.settings.defaultSize = +el.dataset.n; S.settings.lastDay = S.today; await saveSettings(); const c = await ensureToday(); if (!filled(c) && c.size !== S.settings.defaultSize) { c.size = S.settings.defaultSize; c.slots = Array(c.size).fill(null); await saveCard(c); } go('today', {}, { reset: true }); },
   startDay: () => go('today', {}, { reset: true }),
-  seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: dayKey(new Date(keyDate(S.today) - 864e5)) }); },
+  seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: prevDay(S.today) }); },
   add: (el) => addSheet(S.cards[el.dataset.d] || todayCard()),
   camera: () => { const c = todayCard(); if (needsInstall()) return addSheet(c); if (nextEmpty(c) < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card'); go('camera'); },
   flip: (el) => { flipTurns += 180; el.firstElementChild.style.transform = `rotate(${flipTurns}deg)`; facing = facing === 'user' ? 'environment' : 'user'; startCam(); },
@@ -539,12 +532,22 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet
 addEventListener('online', () => { S.online = true; if (cur()?.v === 'today') render(); });
 addEventListener('offline', () => { S.online = false; if (cur()?.v === 'today') render(); });
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installPrompt = e; });
-async function rollover() {            // a new colour day begins at local midnight
+async function rollover() {            // a new colour day begins at local midnight: new colour, fresh card
   const k = dayKey(); if (k === S.today) return;
   S.today = k; await ensureToday();
   if (S.settings.onboarded) { S.settings.lastDay = k; await saveSettings(); go('newday', {}, { reset: true }); }
 }
-setInterval(rollover, 15000); document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && rollover());
+// One clock drives the countdown and the day change. It ticks every second, fires again exactly at midnight,
+// and runs whenever the app comes back to the foreground, so neither is ever stale.
+let midnightTimer;
+function tick() {
+  if (dayKey() !== S.today) rollover();
+  else { const el = document.getElementById('left'); if (el) el.textContent = timeLeft(); }
+  clearTimeout(midnightTimer); midnightTimer = setTimeout(tick, msToMidnight() + 5);
+}
+setInterval(tick, 1000); tick();
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && tick());
+addEventListener('pageshow', tick); addEventListener('focus', tick);
 
 (async function boot() {
   S.settings = (await db.get('kv', 'settings')) || {};
