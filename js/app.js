@@ -1,4 +1,4 @@
-import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, colourFor, camGradient, hsl, familyOf, toHex,
+import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, colourFor, inkOn, hsl, familyOf, toHex,
   db, uid, captureDate, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
 
 // ---------- state ----------
@@ -49,8 +49,7 @@ function render() {
   if (cleanup) { cleanup(); cleanup = null; }
   closeSheet();
   const day = colourFor(S.today);
-  const [camA, camB] = camGradient(day.hex);
-  root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-a', camA); root.style.setProperty('--cam-b', camB);
+  root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
   root.innerHTML = V[v](p || {});
   window.scrollTo(0, 0);
   if (AFTER[v]) cleanup = AFTER[v](p || {}) || null;
@@ -236,19 +235,62 @@ function saveFailed(blob) {
 V.camera = () => { const card = todayCard(), col = colourOf(card), i = nextEmpty(card);
   return `<section class="screen dark"><div class="cam-top"><button class="round" data-a="back" aria-label="Close camera">${ico('close')}</button><div class="chip"><span class="sq" style="background:${col.hex}"></span><span style="flex:1"><b>${col.name}</b><span>Square ${i + 1} of ${card.size}</span></span><img src="assets/icons/check-circle.svg" width="19" height="19" alt="" id="ready" hidden></div></div>
   <div class="finder"><video id="vid" playsinline autoplay muted></video><i></i><i></i><i></i><i></i></div>
+  <div class="zooms" id="zooms" role="group" aria-label="Zoom"></div>
   <div class="cam-bot"><button class="shutter" data-a="shoot" aria-label="Take photo"></button><button class="flip" data-a="flip" aria-label="Switch camera">${ico('flip')}</button></div></section>`; };
-let stream = null, facing = 'environment';
+let stream = null, facing = 'environment', ZM = null, flipTurns = 0;
 async function startCam() {
-  stopCam();
+  stopCam(); drawZoom();                             // clear the zoom buttons until the new camera reports its range
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1920 } }, audio: false });
     const v = document.getElementById('vid'); if (!v) return stopCam();
     v.srcObject = stream; v.classList.toggle('mirror', facing === 'user'); await v.play().catch(() => {});
     document.getElementById('ready')?.removeAttribute('hidden');
+    setupZoom(v);                                   // every (re)start of the camera begins at 1x
   } catch (e) { go('camError', { reason: e?.name }, { replace: true }); }
 }
-function stopCam() { stream?.getTracks().forEach((t) => t.stop()); stream = null; }
-AFTER.camera = () => { startCam(); return stopCam; };
+function stopCam() { stream?.getTracks().forEach((t) => t.stop()); stream = null; if (ZM) cancelAnimationFrame(ZM.raf); ZM = null; }
+
+// Zoom. Where the browser exposes the camera's own zoom range it is used as reported, including below 1x.
+// Otherwise the rear camera gets a 1x to 3x digital zoom: the preview is scaled and the capture crops the same area.
+// A front camera with no zoom range gets no zoom and no buttons.
+function setupZoom(video) {
+  const track = stream.getVideoTracks()[0], caps = track.getCapabilities?.().zoom, hw = !!caps && caps.max > caps.min;
+  video.style.removeProperty('--z');
+  ZM = hw ? { hw, track, video, min: caps.min, max: caps.max, v: 1 } : facing === 'user' ? null : { hw, video, min: 1, max: 3, v: 1 };
+  if (ZM) setZoom(1); else drawZoom();
+}
+function setZoom(v) {
+  const z = ZM; if (!z) return;
+  z.v = Math.min(z.max, Math.max(z.min, v));
+  if (!z.hw) z.video.style.setProperty('--z', z.v);
+  else if (!z.busy) { const sent = z.v; z.busy = true; z.track.applyConstraints({ advanced: [{ zoom: sent }] }).catch(() => {}).finally(() => { z.busy = false; if (ZM === z && z.v !== sent) setZoom(z.v); }); }
+  drawZoom();
+}
+function zoomTo(target) {                           // quick buttons glide to their level
+  const z = ZM; if (!z) return; cancelAnimationFrame(z.raf);
+  const from = z.v, t0 = performance.now();
+  const step = (t) => { if (ZM !== z) return; const k = Math.min(1, (t - t0) / 260); setZoom(from + (target - from) * (1 - (1 - k) ** 3)); if (k < 1) z.raf = requestAnimationFrame(step); };
+  z.raf = requestAnimationFrame(step);
+}
+const zoomLabel = (n) => String(Math.round(n * 10) / 10) + 'x';
+function drawZoom() {
+  const el = document.getElementById('zooms'); if (!el) return;
+  const steps = ZM ? [0.5, 1, 2, 3].filter((s) => s >= ZM.min - 0.01 && s <= ZM.max + 0.01) : [];
+  if (steps.length < 2) { el.innerHTML = ''; return; }
+  const active = steps.filter((s) => s <= ZM.v + 0.001).pop() ?? steps[0];
+  el.innerHTML = steps.map((s) => { const t = zoomLabel(s === active ? ZM.v : s); return `<button data-a="zoomTo" data-z="${s}" aria-pressed="${s === active}" aria-label="Zoom ${t}">${t}</button>`; }).join('');
+}
+AFTER.camera = () => {
+  startCam();
+  const finder = root.querySelector('.finder'), pts = new Map(); let base = null;      // pinch to zoom
+  const gap = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  const down = (e) => { pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2 && ZM) { cancelAnimationFrame(ZM.raf); base = { d: gap() || 1, z: ZM.v }; } };
+  const move = (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2 && base) setZoom(base.z * gap() / base.d); };
+  const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) base = null; };
+  finder.addEventListener('pointerdown', down); finder.addEventListener('pointermove', move);
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => finder.addEventListener(n, up));
+  return stopCam;
+};
 V.camError = (p) => { const none = p.reason === 'NotFoundError' || p.reason === 'OverconstrainedError';
   return `<section class="screen dark" style="padding:0 24px 32px"><div class="cam-top" style="padding-left:0"><button class="round" data-a="back" aria-label="Close camera">${ico('close')}</button></div>
   <h1 class="h-xl">${none ? "This device doesn't seem to have a camera" : "Colour Hunt can't use the camera yet"}</h1><p style="margin-top:20px;color:#d5d7e0">${none ? 'You can still add photos from your camera roll.' : "Camera access is turned off. To turn it on, open your phone's Settings, find Colour Hunt (or your browser), and allow Camera. Until then, you can add photos from your camera roll."}</p><div class="grow"></div>
@@ -290,7 +332,6 @@ V.edit = () => { const card = todayCard();
   ${cardHTML(card, { edit: true, sel: ED.swap ?? undefined, showNext: true })}<p class="label">Size</p><div class="seg" role="group" aria-label="Card size">${[9, 12, 15].map((n) => `<button data-a="sizeSheet" data-n="${n}" aria-pressed="${n === card.size}">${ico('check')}${n}</button>`).join('')}</div>
   ${trayBox}<div class="grow" style="min-height:0"></div>${btn(`Tray · ${card.tray.length}`, 'traySheet', 'second', 'style="margin-top:14px"')}</section>`; };
 AFTER.edit = () => enableReorder(root.querySelector('.grid'), { canStart: () => ED.swap == null && !ED.tray, onDone: (changed) => { if (changed) ED.msg = 'Photo reordered.'; render(); } });
-
 function sizeSheet(n) { const card = todayCard(), f = filled(card), extra = f - n;
   sheet(`<h2 class="sm">Card size</h2>${tiles(n, 'sizeSheet')}<div class="note">${extra > 0 ? `${extra} ${extra === 1 ? 'photo' : 'photos'} will move to the tray. They stay with this card. Nothing is deleted.` : `All ${f} photos stay on your card. You can change the size again whenever you like.`}</div>${btn(`Make it ${n}`, 'applySize', '', `data-n="${n}"`)}${btn('Cancel', 'closeSheet', 'quiet')}`); }
 async function applySize(n) { const card = todayCard();
@@ -442,15 +483,15 @@ const A = {
   seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: dayKey(new Date(keyDate(S.today) - 864e5)) }); },
   add: (el) => addSheet(S.cards[el.dataset.d] || todayCard()),
   camera: () => { const c = todayCard(); if (needsInstall()) return addSheet(c); if (nextEmpty(c) < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card'); go('camera'); },
-  flip: () => { facing = facing === 'user' ? 'environment' : 'user'; startCam(); },
-  shoot: async () => { const v = document.getElementById('vid'); if (!v?.videoWidth) return; const blob = await toSquare(v, { mirror: facing === 'user' }); S.shot = blob; go('review', { url: URL.createObjectURL(blob), at: Date.now() }); },
+  flip: (el) => { flipTurns += 180; el.firstElementChild.style.transform = `rotate(${flipTurns}deg)`; facing = facing === 'user' ? 'environment' : 'user'; startCam(); },
+  zoomTo: (el) => zoomTo(+el.dataset.z),
+  shoot: async () => { const v = document.getElementById('vid'); if (!v?.videoWidth) return; const blob = await toSquare(v, { mirror: facing === 'user', zoom: ZM && !ZM.hw ? ZM.v : 1 }); S.shot = blob; go('review', { url: URL.createObjectURL(blob), at: Date.now() }); },
   keep: async () => { const card = todayCard(); try { const i = await addPhoto(card, S.shot, Date.now(), 'camera'); go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : toast("Added to today's card.", `${filled(card)} of ${card.size}`); } catch { saveFailed(S.shot); } },
   pick: (el) => pickPhoto(el.dataset.d),
   edit: () => { ED = { msg: '', swap: null, tray: null }; go('edit'); },
   doneEdit: () => go('today', {}, { reset: true }),
   cell: async (el) => { const i = +el.dataset.i, v = cur().v, date = el.closest('.grid').dataset.d, card = S.cards[date], id = card.slots[i];
     if (v !== 'edit') return id && go('photo', { id });
-
     if (ED.tray) return trayPlace(ED.tray, i);
     if (ED.swap != null) { if (ED.swap !== i) { [card.slots[i], card.slots[ED.swap]] = [card.slots[ED.swap], card.slots[i]]; await saveCard(card); ED.msg = 'Photos swapped.'; } ED.swap = null; return render(); }
     if (!id) return;
