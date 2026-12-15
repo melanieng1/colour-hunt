@@ -1,559 +1,218 @@
-import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, msToMidnight, prevDay, colourFor, inkOn, hsl, familyOf, toHex,
-  db, uid, readMeta, looksFresh, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
-import { markSVG } from './mark.js';
+// Colour Hunt — data layer. Everything lives on the phone (IndexedDB). No network calls.
 
-// ---------- state ----------
-const S = { settings: {}, cards: {}, photos: {}, swatches: [], today: dayKey(), stack: [], online: navigator.onLine, storage: null, installPrompt: null };
-const root = document.getElementById('app');
-const isAndroid = /android/i.test(navigator.userAgent);
-const isIOS = !isAndroid && (/iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
-const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const needsInstall = () => isIOS && !standalone;       // rule: on iPhone, no photos until it is on the Home Screen
+export const COLOURS = [
+  ['red', '#D7332B'], ['orange', '#EE7B22'], ['yellow', '#F4C92E'], ['brown', '#7A4E2B'],
+  ['white', '#FFFFFF'], ['black', '#111111'], ['light grey', '#CFCFCF'], ['dark grey', '#555555'],
+  ['light green', '#9BD08A'], ['dark green', '#1F5E3A'], ['light blue', '#9CC7EE'], ['dark blue', '#1F3A6E'],
+  ['light purple', '#C3A9E6'], ['dark purple', '#4B2A7A'], ['light pink', '#F6B7CF'], ['dark pink', '#C2337A'],
+].map(([name, hex]) => ({ name, hex }));
 
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const cap = (s) => s[0].toUpperCase() + s.slice(1);
-const SIZES = { 'nav-home': 24, 'nav-cards': 24, 'nav-library': 24, 'nav-account': 24, 'nav-camera': 24, close: 24, trash: 24, export: 24, restore: 24, dropper: 21, info: 16 };
-const ico = (n, cls = '') => `<i class="ic ${cls}" aria-hidden="true" style="-webkit-mask-image:url(assets/icons/${n}.svg);mask-image:url(assets/icons/${n}.svg);width:${SIZES[n] || 22}px;height:${SIZES[n] || 22}px"></i>`;
-const backBtn = (a = 'back') => `<button class="back" data-a="${a}" aria-label="Back"><img src="assets/icons/back.svg" width="44" height="44" alt=""></button>`;
-const bar = (title, right = '', a = 'back') => `<header class="bar">${backBtn(a)}<h1>${esc(title)}</h1>${right || '<span></span>'}</header>`;
-// App screens show the mark, centred, with the dot in today's colour. Onboarding steps keep the wordmark beside their step tag.
-const top = (tag = '') => tag ? `<header class="top"><div class="word">colour hunt</div><div class="step-tag">${tag}</div></header>`
-  : `<header class="top logo"><span role="img" aria-label="Colour Hunt">${markSVG(colourFor(S.today).hex, { size: 30 })}</span></header>`;
-const btn = (label, a, cls = '', extra = '') => `<button class="btn ${cls}" data-a="${a}" ${extra}>${label}</button>`;
-const rowBtn = (icon, title, sub, a, extra = '') => `<button class="row" data-a="${a}" ${extra}><span class="rico">${ico(icon)}</span><span class="rt"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span>${ico('chevron', 'chev')}</button>`;
-
-const todayCard = () => S.cards[S.today];
-const colourOf = (card) => colourFor(card.date);
-const filled = (card) => card.slots.filter(Boolean).length;
-const nextEmpty = (card) => card.slots.indexOf(null);
-const locked = (card) => card.date < S.today;
-const saveCard = (c) => db.put('cards', c.date, c);
-const saveSettings = () => db.put('kv', 'settings', S.settings);
-const pastCards = () => Object.values(S.cards).filter((c) => c.date < S.today && filled(c) > 0).sort((a, b) => (a.date < b.date ? 1 : -1));
-
-async function ensureToday() {
-  if (!S.cards[S.today]) { const size = S.settings.defaultSize || 15; S.cards[S.today] = { date: S.today, size, slots: Array(size).fill(null), tray: [] }; await saveCard(S.cards[S.today]); }
-  return S.cards[S.today];
-}
-async function refreshStorage() {
-  let used = Object.values(S.photos).reduce((n, p) => n + (p.blob?.size || 0), 0), quota = 0;
-  try { const e = await navigator.storage.estimate(); used = Math.max(used, e.usage || 0); quota = e.quota || 0; } catch { /* estimate unsupported */ }
-  S.storage = { used, quota, pct: quota ? used / quota : 0 };
-}
-const mb = (b) => (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${Math.round(b / 1048576)} MB`);
-const nearlyFull = () => S.storage && S.storage.quota && S.storage.pct > 0.9;
-
-// ---------- router ----------
-const V = {};      // views: (params) => html
-const AFTER = {};  // optional hooks once a view is in the page
-let cleanup = null;
-function render() {
-  const { v, p } = S.stack[S.stack.length - 1];
-  if (cleanup) { cleanup(); cleanup = null; }
-  closeSheet();
-  const day = colourFor(S.today);
-  root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
-  root.innerHTML = V[v](p || {});
-  window.scrollTo(0, 0);
-  if (AFTER[v]) cleanup = AFTER[v](p || {}) || null;
-}
-function go(v, p, opts = {}) { if (opts.reset) S.stack = []; if (opts.replace) S.stack.pop(); S.stack.push({ v, p }); render(); }
-function back() { if (S.stack.length > 1) S.stack.pop(); else S.stack = [{ v: 'today' }]; render(); }
-const cur = () => S.stack[S.stack.length - 1];
-
-// ---------- sheets + toast ----------
-function sheet(html) {
-  closeSheet(); document.querySelector('.toast')?.remove();
-  const el = document.createElement('div'); el.className = 'veil'; el.id = 'veil';
-  el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
-  el.addEventListener('click', (e) => { if (e.target === el) closeSheet(); });
-  document.body.appendChild(el);
-  swipeToClose(el, el.firstElementChild);
-  el.querySelector('button, [tabindex]')?.focus({ preventScroll: true });
-}
-function closeSheet() {
-  const el = document.getElementById('veil'); if (!el) return;
-  if (!el.classList.contains('pop')) return el.remove();
-  el.removeAttribute('id'); el.classList.add('out'); setTimeout(() => el.remove(), 170);   // a popup leaves the way it came in
-}
-// Photo errors show as a card in the middle of the screen, over a dimmed, blurred backdrop. Tapping the backdrop closes it.
-function popup(html) {
-  closeSheet(); document.querySelector('.toast')?.remove();
-  const el = document.createElement('div'); el.className = 'veil pop'; el.id = 'veil';
-  el.innerHTML = `<div class="popup" role="alertdialog" aria-modal="true">${html}</div>`;
-  el.addEventListener('click', (e) => { if (e.target === el) closeSheet(); });
-  document.body.appendChild(el);
-  el.querySelector('button')?.focus({ preventScroll: true });
-}
-// Development builds (this computer, or a phone reaching it over the local network) show extra detail for debugging.
-const DEV = /^(localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|.+\.(local|localhost|test))$/.test(location.hostname);
-// Every sheet follows the finger when pulled down; past 30% of its height, or on a quick flick, it closes. Otherwise it springs back.
-function swipeToClose(veil, sh) {
-  let y0 = null, dy = 0, vel = 0, lastY = 0, lastT = 0, dragging = false;
-  const start = (y) => { if (sh.scrollTop > 0) return; y0 = lastY = y; lastT = performance.now(); dy = vel = 0; dragging = false; };
-  const move = (y, e) => {
-    if (y0 == null) return;
-    dy = y - y0;
-    if (!dragging) { if (dy < -6) { y0 = null; return; } if (dy <= 6) return; dragging = true; sh.style.animation = 'none'; sh.style.transition = 'none'; }
-    if (e.cancelable) e.preventDefault();
-    const now = performance.now(); if (now > lastT) vel = (y - lastY) / (now - lastT); lastY = y; lastT = now;
-    sh.style.transform = `translateY(${Math.max(0, dy)}px)`;
-  };
-  const end = () => {
-    if (y0 == null) return; y0 = null; if (!dragging) return; dragging = false;
-    S.justDragged = true; setTimeout(() => (S.justDragged = false), 80);
-    const h = sh.offsetHeight; if (performance.now() - lastT > 90) vel = 0;      // a pause before letting go is not a flick
-    if (dy > h * 0.3 || vel > 0.6) { sh.style.transition = 'transform .2s ease-in'; sh.style.transform = `translateY(${h + 40}px)`; veil.style.transition = 'opacity .2s'; veil.style.opacity = '0'; setTimeout(() => veil.remove(), 210); }
-    else { sh.style.transition = 'transform .2s ease-out'; sh.style.transform = ''; }
-  };
-  sh.addEventListener('touchstart', (e) => start(e.touches[0].clientY), { passive: true });
-  sh.addEventListener('touchmove', (e) => move(e.touches[0].clientY, e), { passive: false });
-  sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end);
-  sh.addEventListener('mousedown', (e) => { start(e.clientY); const mm = (ev) => move(ev.clientY, ev), mu = () => { end(); removeEventListener('mousemove', mm); removeEventListener('mouseup', mu); }; addEventListener('mousemove', mm); addEventListener('mouseup', mu); });
-}
-let toastTimer, toastRun = null;
-function toast(text, sub = '', { action = '', run = null, ms = 3200 } = {}) {
-  document.querySelector('.toast')?.remove(); clearTimeout(toastTimer); toastRun = run;
-  const el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status');
-  el.innerHTML = `<img src="assets/icons/check-circle.svg" width="19" height="19" alt=""><span>${esc(text)}${sub ? ` <span>· ${esc(sub)}</span>` : ''}${action ? ` <span>·</span> <button class="act" data-a="toastAct">${esc(action)}</button>` : ''}</span>`;
-  document.body.appendChild(el); toastTimer = setTimeout(() => { el.remove(); toastRun = null; }, ms);
-}
-
-// ---------- shared pieces ----------
-function island(active) {
-  const tab = (id, label, icon) => `<button class="tab" data-a="tab" data-v="${id}" ${active === id ? 'aria-current="page"' : ''}>${ico(icon)}${label}</button>`;
-  return `<nav class="island" aria-label="Main">${tab('today', 'Home', 'nav-home')}${tab('cards', 'Cards', 'nav-cards')}<button class="cam" data-a="camera" aria-label="Take a photo">${ico('nav-camera')}</button>${tab('library', 'Library', 'nav-library')}${tab('settings', 'Account', 'nav-account')}</nav>`;
-}
-function cardHTML(card, o = {}) {
-  const col = colourOf(card), n = filled(card), ne = locked(card) && !o.showNext ? -1 : nextEmpty(card);
-  const cells = card.slots.map((id, i) => {
-    const p = id && S.photos[id];
-    if (p) {
-      const cls = [o.newIdx === i ? 'new' : '', o.sel === i ? 'sel' : ''].join(' ');
-      const tag = o.newIdx === i ? '<span class="tag">new</span>' : o.sel === i ? '<span class="tag">swap here</span>' : '';
-      return `<button class="cell ${cls}" data-a="cell" data-i="${i}" aria-label="Photo in square ${i + 1}"><img class="ph" src="${photoURL(p)}" alt="" draggable="false">${tag}</button>`;
-    }
-    if (o.plus && i === ne) return `<button class="cell next plus" data-a="add" data-d="${card.date}" aria-label="Add a photo">${ico('plus')}</button>`;
-    return `<${o.edit ? 'button' : 'div'} class="cell ${i === ne ? 'next' : ''}" ${o.edit ? `data-a="cell" data-i="${i}" aria-label="Empty square ${i + 1}"` : ''}></${o.edit ? 'button' : 'div'}>`;
-  }).join('');
-  const head = `<span class="sw"></span><span><div class="nm">${col.name}</div><div class="dt">${fmt(card.date)}</div></span><span class="ct">${n}/${card.size}</span>`;
-  return `<div class="card ${o.wide ? 'wide' : ''}" style="--c:${col.hex}">${o.headAct ? `<button class="card-head" data-a="${o.headAct}" data-d="${card.date}" aria-label="${o.headLabel}">${head}</button>` : `<div class="card-head">${head}</div>`}<div class="grid ${o.edit ? 'edit' : ''}" data-d="${card.date}">${cells}</div></div>`;
-}
-const dayRow = (col, right) => `<div class="dayrow"><div class="orb-40" style="background:${col.hex}"></div><div><div class="name">${col.name}</div><div class="mono">${col.hex}</div></div>${right}</div>`;
-const tiles = (chosen, a) => `<div class="tiles">${[9, 12, 15].map((n) => `<button class="tile" data-a="${a}" data-n="${n}" aria-pressed="${n === chosen}">${ico('check', 'tick')}<span class="mini">${'<i></i>'.repeat(n)}</span><b>${n}</b>${n === chosen ? 'chosen' : 'photos'}</button>`).join('')}</div>`;
-const howSteps = () => `<div class="steps">${[['Everyone gets the same colour', 'A new one arrives every day at midnight.'], ['Fill a card with photos of it', '9, 12 or 15 squares. The card builds itself as you add photos.'], ['Keep it, or share it', 'A finished card is a keepsake. No likes, no scores.']].map(([t, s], i) => `<div class="step"><div class="n">${i + 1}</div><div class="tx"><b>${t}</b><span>${s}</span></div></div>`).join('')}</div>`;
-const appIcon = () => `<img class="appicon" src="assets/brand/app-icon.svg" width="72" height="72" alt="">`;   // the installed icon, as it appears on the Home Screen
-
-// ---------- 1 · onboarding ----------
-V.welcome = () => `<section class="screen" style="padding-bottom:45px"><p class="step-tag center" style="margin-top:117px">A daily photo game</p><h1 class="word hero">colour<br>hunt</h1><div class="orb-welcome"></div>
-  <p class="center grey" style="padding:0 20px">One colour a day. Find it in the things you usually walk past.</p><div class="grow"></div>${btn('Start', 'ob', 'next', 'data-v="how"')}<p class="center grey small" style="padding-top:17px">No account. Your photos stay on this phone.</p></section>`;
-V.how = () => `<section class="screen ob"><div class="orb pastel"></div>${top('01 &nbsp;/&nbsp; The game')}<h1 class="h-xl">How it works</h1>${howSteps()}
-  <div class="note" style="margin-top:18px">Miss a square, or a whole day? That's fine. Nothing is ever lost.</div><div class="grow"></div>${btn("See today's colour", 'ob', 'next', 'data-v="reveal"')}</section>`;
-const revealBody = (key) => { const c = colourFor(key); return `<p class="center" style="font-weight:500;margin-top:35px;line-height:21px">${weekday(key)}, today's colour is</p><div class="orb-reveal" style="background:${c.hex}"></div>
-  <h1 class="reveal-name">${c.name.replace(' ', '<br>')}</h1><div class="reveal-meta"><span>${fmt(key)}</span><span class="mono">${c.hex}</span></div><p class="center grey" style="padding:32px 8px 0">${HINTS[c.name]} Anything close counts.</p>`; };
-V.reveal = () => `<section class="screen ob">${top('02 &nbsp;/&nbsp; The reveal')}${revealBody(S.today)}<div class="grow"></div>${btn('Next', 'afterReveal', 'next')}</section>`;
-V.iphone = (p) => `<section class="screen ob"><div class="orb pastel"></div>${p.fromAbout ? bar('Home screen setup') : top('03 &nbsp;/&nbsp; On iPhone')}<h1 class="h-xl">One thing before<br>your first photo</h1>
-  <p class="lead" style="margin-top:43px">Add Colour Hunt to your Home Screen. That's what tells Safari to keep your cards on this phone.</p>
-  <div class="steps compact"><div class="step"><div class="n">1</div><div class="tx"><b>Tap Share</b><span>In Safari's toolbar</span></div>${ico('share')}</div><div class="step"><div class="n">2</div><div class="tx"><b>Choose Add to Home Screen</b></div></div><div class="step"><div class="n">3</div><div class="tx"><b>Tap Add</b></div></div></div>
-  <div class="hs" style="margin-top:36px">${appIcon()}<span style="flex:1"><b>On your Home Screen</b><span class="grey">Colour Hunt</span></span>${ico('arrow')}</div><div class="grow"></div>
-  <p class="grey small">Then open Colour Hunt from your Home Screen.<br>Setup carries on there.</p>${p.fromAbout ? '' : btn('Look around first', 'ob', 'quiet', 'data-v="size"')}</section>`;
-V.android = (p) => `<section class="screen ob"><div class="orb pastel"></div>${p.fromAbout ? bar('Home screen setup') : top('03 &nbsp;/&nbsp; On Android')}<h1 class="h-xl">Put Colour Hunt<br>on your home<br>screen</h1>
-  <p class="lead" style="margin-top:44px">It opens full screen, like any other app, and works without a connection.</p><div class="hs" style="margin-top:52px">${appIcon()}<span><b>On your Home Screen</b><span class="grey">Colour Hunt</span></span></div><div class="grow"></div>
-  ${btn('Install', 'install')}${p.fromAbout ? '' : btn('Not now', 'ob', 'quiet', 'data-v="size"')}<p class="center grey small" style="padding-top:8px">${S.installPrompt ? 'You can install later from Settings.' : "If nothing happens, use your browser's menu and choose Install app."}</p></section>`;
-V.allset = () => { const c = colourFor(S.today); return `<section class="screen ob"><div class="orb pastel"></div>${top('04 &nbsp;/&nbsp; Ready to go')}<div class="round" style="background:var(--soft);width:64px;height:64px;margin-top:88px">${ico('check')}</div>
-  <h1 class="h-xl" style="margin-top:28px">You're all set</h1><p class="lead" style="padding-bottom:44px;border-bottom:1px solid var(--line)">From here on, your cards and colours are kept on this phone.</p>
-  <p class="grey small" style="padding-top:24px">Today's colour</p>${dayRow(c, '')}<div class="grow"></div>${btn('Choose your card', 'ob', 'next', 'data-v="size"')}</section>`; };
-V.size = (p) => { const n = p.n || S.settings.defaultSize || 15; return `<section class="screen ob"><div class="orb pastel"></div>${top('05 &nbsp;/&nbsp; Your card')}<h1 class="h-xl" style="margin-top:44px">How big is<br>your card?</h1>
-  <p class="lead" style="margin:69px 0 57px">Choose how many squares you'd like to fill.</p>${tiles(n, 'obSize')}<div class="note" style="margin-top:40px">Change it whenever you like. If you shrink the card, extra photos wait in a tray. Nothing is deleted.</div><div class="grow"></div>${btn('Start hunting', 'startHunting', 'next', `data-n="${n}"`)}</section>`; };
-V.newday = () => { const y = prevDay(S.today), yc = S.cards[y]; const kept = yc && filled(yc) > 0;
-  return `<section class="screen ob">${top()}${revealBody(S.today)}${kept ? `<div class="note" style="margin-top:20px;display:flex;gap:12px;align-items:center"><span class="orb-40" style="background:${colourOf(yc).hex};box-shadow:none"></span><span><b style="color:var(--ink);font-weight:500">Yesterday's ${colourOf(yc).name} card is kept</b><br><span class="small">${filled(yc)} of ${yc.size}${filled(yc) < yc.size ? ' · you can still add photos from that day' : ''}</span></span></div>` : ''}
-  <div class="grow"></div>${btn("Start today's card", 'startDay', 'next')}${kept ? btn("See yesterday's card", 'seeYesterday', 'quiet') : ''}</section>`; };
-
-// ---------- 2 · today ----------
-V.today = (p) => {
-  const card = todayCard(), col = colourOf(card), n = filled(card), full = n === card.size;
-  const label = full ? 'Share card' : n === 0 ? 'Add your first photo' : 'Add photo';
-  const gentle = n === 0 && card.size < 15 ? "There's no rush. One find is a lovely start." : n === 1 && card.size < 15 ? 'A little at a time is plenty.' : '';
-  return `<section class="screen has-nav"><div class="orb ambient"></div>${top()}
-  ${S.online ? '' : `<div class="offline">${ico('info')}You're offline. Everything still works.</div>`}
-  ${nearlyFull() ? `<div class="banner" role="status"><span>Nearly out of space.</span><button data-a="go" data-v="backup">Back up now</button></div>` : ''}
-  ${dayRow(col, `<div class="left">${ico('clock')}<span id="left">${timeLeft()}</span></div>`)}
-  ${cardHTML(card, { newIdx: p.newIdx, headAct: 'edit', headLabel: 'Edit card', plus: true })}
-  ${gentle ? `<p class="gentle">${gentle}</p>` : ''}${card.tray.length ? `<button class="note small" style="width:306px;max-width:100%;margin:18px auto 0;display:block" data-a="edit">Tray · ${card.tray.length} ${card.tray.length === 1 ? 'photo' : 'photos'} · kept with this card</button>` : ''}
-  <div class="grow" style="min-height:0"></div><div class="cta-fixed">${btn(label, full ? 'share' : 'add', '', `data-d="${card.date}"`)}</div></section>${island('today')}`;
+export const FAMILIES = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'brown', 'achromatic'];
+export const FAMILY_DOT = { red: '#E0352B', orange: '#F07F22', yellow: '#F4C92E', green: '#1F5E3A', blue: '#1F3A6E', purple: '#4B2A7A', pink: '#C2337A', brown: '#7A4E2B', achromatic: '#555555' };
+export const HINTS = {
+  'red': 'A post box, a bike light, a ripe tomato.', 'orange': 'A traffic cone, a clementine, autumn leaves.', 'yellow': 'A lemon, road markings, a dandelion.',
+  'brown': 'A wooden door, coffee beans, a worn boot.', 'white': 'A cloud, a painted wall, a daisy.', 'black': 'A railing, a bike tyre, a cat in the shade.',
+  'light grey': 'Pavement, an overcast sky, a pebble.', 'dark grey': 'Wet tarmac, a slate roof, a storm cloud.', 'light green': 'New leaves, a lime, a garden hose.',
+  'dark green': 'A hedge, a park bench, a wine bottle.', 'light blue': 'The morning sky, a hydrangea, faded denim.', 'dark blue': 'Denim, a front door, the sky just after sunset.',
+  'light purple': 'Lavender, wisteria, a dusk cloud.', 'dark purple': 'An aubergine, a plum, a velvet chair.', 'light pink': 'Blossom, a seashell, a sunrise cloud.', 'dark pink': 'A peony, a raspberry, a bright scarf.',
 };
-AFTER.today = () => {
-  const off = enableReorder(root.querySelector('.grid'), { trash: true, onDone: () => { cur().p = {}; render(); } });
-  return off; };
 
-// Long-press a photo (about 0.4 s) to lift it, drag to reorder, release to drop. Only filled squares take part:
-// empty squares, including the "+" square, keep their places. The new order is saved on the card straight away.
-function enableReorder(grid, { canStart = () => true, onDone, trash = false } = {}) {
-  let timer = null, from0 = null, d = null, bin = null;
-  const clear = () => { clearTimeout(timer); timer = null; };
-  const place = () => {                                   // slide the other photos to where they would land
-    const order = d.items.filter((it) => it !== d.me); order.splice(d.to, 0, d.me);
-    order.forEach((it, k) => { if (it !== d.me) it.el.style.transform = `translate(${d.rects[k].left - it.rect.left}px, ${d.rects[k].top - it.rect.top}px)`; });
-  };
-  const follow = (x, y) => {
-    d.me.el.style.transform = `translate(${x - d.x}px, ${y - d.y}px) scale(1.05)`;
-    if (bin) {                                            // over the trash can: it grows and turns red; reordering is paused
-      const r = bin.getBoundingClientRect(), hot = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)) < Math.max(44, r.width * 0.8);
-      if (hot !== d.hot) { d.hot = hot; bin.classList.toggle('hot', hot); if (hot) { navigator.vibrate?.(8); d.to = d.from; place(); } }
-      if (hot) return;
-    }
-    let best = d.to, near = Infinity;
-    d.rects.forEach((r, k) => { const dist = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)); if (dist < near) { near = dist; best = k; } });
-    if (near < d.rects[0].width * 0.8 && best !== d.to) { d.to = best; place(); }
-  };
-  const begin = (cell, x, y) => {
-    const items = [...grid.querySelectorAll('.cell[data-i]')].filter((el) => el.querySelector('img.ph')).map((el) => ({ el, i: +el.dataset.i, rect: el.getBoundingClientRect() }));
-    const me = items.find((it) => it.el === cell); if (!me) return;
-    d = { items, me, rects: items.map((it) => it.rect), from: items.indexOf(me), to: items.indexOf(me), x, y, hot: false };
-    if (trash) { bin = document.createElement('div'); bin.className = 'bin'; bin.setAttribute('aria-hidden', 'true'); bin.innerHTML = ico('trash'); document.body.appendChild(bin);
-      const b = document.querySelector('.cta-fixed .btn')?.getBoundingClientRect(), g = grid.getBoundingClientRect();   // just above the Add photo button, right edges aligned
-      if (b) { const roomy = b.top - g.bottom >= 74, size = roomy ? 56 : 44;      // on a tall card there is little room: stay off the grid and rest on the button's top edge instead
-        Object.assign(bin.style, { width: size + 'px', height: size + 'px', left: b.right - size + 'px', top: Math.max(g.bottom + 6, b.top - 10 - size) + 'px' }); }
-      bin.getBoundingClientRect(); bin.classList.add('in'); }
-    grid.classList.add('reordering'); cell.classList.add('held'); navigator.vibrate?.(10); follow(x, y);
-  };
-  const end = async (commit) => {
-    clear(); if (!d) return;
-    const { items, me, rects, from } = d, to = commit ? d.to : from, drop = commit && d.hot, can = bin; d = null; bin = null;
-    S.justDragged = true; setTimeout(() => (S.justDragged = false), 80);
-    const hideBin = () => { if (can) { can.classList.remove('in', 'hot'); setTimeout(() => can.remove(), 220); } };
-    if (drop) {                                           // released over the trash can: the photo shrinks into it and is deleted
-      const r = can.getBoundingClientRect();
-      me.el.style.transition = 'transform .18s ease-in, opacity .18s ease-in'; me.el.style.opacity = '0';
-      me.el.style.transform = `translate(${r.left + r.width / 2 - me.rect.left - me.rect.width / 2}px, ${r.top + r.height / 2 - me.rect.top - me.rect.height / 2}px) scale(0.1)`;
-      navigator.vibrate?.(10); await deleteFromCard(S.cards[grid.dataset.d], me.i);
-      setTimeout(() => { hideBin(); onDone?.(true); }, 190); return;
-    }
-    hideBin();
-    me.el.style.transition = 'transform .15s ease-out'; me.el.style.transform = `translate(${rects[to].left - me.rect.left}px, ${rects[to].top - me.rect.top}px)`;
-    if (to !== from) {
-      navigator.vibrate?.(10);
-      const card = S.cards[grid.dataset.d], pos = items.map((it) => it.i), ids = pos.map((i) => card.slots[i]);
-      ids.splice(to, 0, ids.splice(from, 1)[0]); pos.forEach((i, k) => (card.slots[i] = ids[k])); await saveCard(card);
-    }
-    setTimeout(() => onDone?.(to !== from), 160);
-  };
-  const down = (e) => { if (e.button > 0 || d) return; const cell = e.target.closest('.cell[data-i]'); if (!cell || !cell.querySelector('img.ph') || !canStart()) return;
-    from0 = { x: e.clientX, y: e.clientY }; clear(); timer = setTimeout(() => { timer = null; begin(cell, from0.x, from0.y); }, 400); };
-  const move = (e) => { if (d) { e.preventDefault(); follow(e.clientX, e.clientY); } else if (timer && Math.hypot(e.clientX - from0.x, e.clientY - from0.y) > 10) clear(); };   // a scroll or swipe cancels the long-press
-  const up = () => (d ? end(true) : clear()), cancel = () => (d ? end(false) : clear());
-  const hold = (e) => { if (d) e.preventDefault(); };     // once a photo is held, the page must not scroll
-  const menu = (e) => e.preventDefault();
-  grid.addEventListener('pointerdown', down); grid.addEventListener('touchmove', hold, { passive: false }); grid.addEventListener('contextmenu', menu);
-  addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', up); addEventListener('pointercancel', cancel);
-  return () => { clear(); bin?.remove(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel); };
-}
-// Delete a photo from a card (from the app only; the camera roll is never touched). The remaining photos close up in order.
-// Undo, offered for a few seconds, puts the photo back in its original square.
-async function deleteFromCard(card, i) {
-  const id = card.slots[i], photo = S.photos[id], before = card.slots.slice();
-  card.slots = card.slots.filter((x) => x && x !== id); while (card.slots.length < card.size) card.slots.push(null);
-  const after = card.slots.join();
-  await saveCard(card); await db.del('photos', id); delete S.photos[id]; dropURL(id); refreshStorage();
-  toast('Photo deleted', '', { action: 'Undo', ms: 4000, run: async () => {
-    await db.put('photos', id, photo); S.photos[id] = photo;
-    if (card.slots.join() === after) card.slots = before;         // nothing changed since: exactly as it was
-    else { const ids = card.slots.filter(Boolean); ids.splice(Math.min(before.slice(0, i).filter(Boolean).length, ids.length), 0, id); if (ids.length > card.size) card.tray.push(ids.pop()); card.slots = ids.concat(Array(card.size - ids.length).fill(null)); }
-    await saveCard(card); refreshStorage();
-    if (cur().v === 'today') { cur().p = {}; render(); }
-    toast('Photo restored.');
-  } });
+// ---------- dates ----------
+const pad = (n) => String(n).padStart(2, '0');
+export const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const keyDate = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+export const fmt = (k) => { const [y, m, d] = k.split('-'); return `${m}-${d}-${y}`; };               // mm-dd-yyyy
+export const weekday = (k) => keyDate(k).toLocaleDateString('en-US', { weekday: 'long' });
+export const clock = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+// The colour day runs from local midnight to local midnight. The target is the start of the next calendar day
+// in the phone's current time zone (built from year, month, day + 1), never "now + 24 hours", so it is right on
+// 23- and 25-hour daylight-saving days and after a change of time zone.
+export const msToMidnight = (now = new Date()) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1) - now;
+export const prevDay = (k) => { const d = keyDate(k); return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1)); };
+export function timeLeft() {
+  const m = Math.max(0, Math.ceil(msToMidnight() / 60000));      // rounded up, so it reads 0 h 00 m only at midnight itself
+  return `${Math.floor(m / 60)} h ${pad(m % 60)} m left`;
 }
 
-function openAdd(card) {
-  if (needsInstall()) return sheet(`<h2>One thing before your first photo</h2><p>Safari can clear photos kept by websites. Add Colour Hunt to your Home Screen and your cards stay on this phone.</p><div class="note"><b style="color:var(--ink);font-weight:500">Share</b>, then <b style="color:var(--ink);font-weight:500">Add to Home Screen</b>, then <b style="color:var(--ink);font-weight:500">Add</b>. After that, open Colour Hunt from its icon.</div>${btn('Show me how', 'go', '', 'data-v="iphone" data-about="1"')}${btn('Not now', 'closeSheet', 'quiet')}`);
-  const i = nextEmpty(card);
-  if (i < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card');
-  if (locked(card)) return sheet(`<h2 class="sm">Add a late photo</h2><p>This card is from ${fmt(card.date)}. Choose a photo you took that day and it will fill the next empty square.</p><div class="rows">${rowBtn('gallery', 'Choose from camera roll', `Find a photo from ${fmt(card.date)}`, 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
-  pickPhoto(card.date);
+// ---------- the daily colour: the same for everyone on the same calendar date ----------
+function order(cycle) {
+  let s = ((cycle + 1) * 2654435761 + 0x9e3779b9) >>> 0;
+  const rnd = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+  const o = [...Array(16).keys()];
+  for (let i = 15; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; }
+  return o;
 }
-async function addPhoto(card, blob, takenAt, source) {
-  const id = uid(), i = nextEmpty(card), photo = { id, date: card.date, blob, takenAt, source };
-  await db.put('photos', id, photo);              // throws when the phone is out of space
-  S.photos[id] = photo; card.slots[i] = id; await saveCard(card); refreshStorage();
-  return i;
+export function colourFor(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  const n = Math.round(Date.UTC(y, m - 1, d) / 864e5), cycle = Math.floor(n / 16), i = ((n % 16) + 16) % 16;
+  const o = order(cycle);
+  if (o[0] === order(cycle - 1)[15]) [o[0], o[1]] = [o[1], o[0]];   // never the same colour two days running
+  return COLOURS[o[i]];
 }
-function saveFailed(blob) {
-  const u = blob ? URL.createObjectURL(blob) : '';
-  sheet(`${u ? `<img class="thumb" src="${u}" alt="">` : ''}<h2>That photo didn't save</h2><p>This phone is out of space for Colour Hunt. Your card and every earlier photo are safe.</p><div class="note">Export a backup, free some space, then add it again.</div>${btn('Export backup', 'go', '', 'data-v="backup"')}${btn('Close', 'closeSheet', 'quiet')}`);
+// Icon colour on top of a fill: whichever of black or white has the higher WCAG contrast ratio against it.
+export const lum = (hex) => { const [r, g, b] = rgb(hex).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+export const inkOn = (hex) => { const L = lum(hex); return (L + 0.05) / 0.05 > 1.05 / (L + 0.05) ? '#000000' : '#ffffff'; };
+
+// ---------- colour maths ----------
+export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+export const toHex = (r, g, b) => '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+export function hsl(hex) {
+  const [r, g, b] = rgb(hex).map((v) => v / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+export function familyOf(hex) {
+  const [h, s, l] = hsl(hex);
+  if (s < 0.12 || l < 0.07 || l > 0.96) return 'achromatic';
+  if (h >= 12 && h < 48 && l < 0.5 && s < 0.75) return 'brown';
+  if (h < 12 || h >= 345) return l > 0.72 ? 'pink' : 'red';
+  if (h < 45) return 'orange';
+  if (h < 70) return 'yellow';
+  if (h < 170) return 'green';
+  if (h < 258) return 'blue';
+  if (h < 300) return 'purple';
+  return 'pink';
 }
 
-// ---------- 4 · upload + capture-date check ----------
-// Photos come in through the phone itself. A plain image file input makes iPhone show its own menu
-// (Photo Library, Take Photo, Choose File). The plus square, the Add photo button and the nav camera button
-// all use this one entry point.
-function pickPhoto(date) {
-  document.getElementById('filepick')?.remove();
-  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', id: 'filepick', hidden: true });
-  input.onchange = () => { const f = input.files[0]; input.remove(); if (f) handleFile(f, date); };
-  document.body.appendChild(input); input.click();
-}
-const IMAGE_NAME = /\.(jpe?g|png|heic|heif|webp|gif|avif|tiff?|bmp)$/i;
-async function handleFile(file, date) {
-  {
-    closeSheet();
-    const card = S.cards[date], late = locked(card);
-    const pickAgain = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
-    if (!file.type.startsWith('image/') && !IMAGE_NAME.test(file.name || '')) return sheet(`<h2>That isn't a photo</h2><p>Colour Hunt can only add images. Your card hasn't changed.</p>${pickAgain}`);   // "Choose File" can return anything
-    // Everything is read from the original file, before any resizing. The rules, in order:
-    // 1. a screenshot or saved image (no camera make/model) always goes on the card, whatever its date;
-    // 2. a camera photo with a readable date must have been taken on the card's day;
-    // 3. a photo with no date that has just come from the phone's camera is trusted as taken now;
-    // 4. anything else with no date is turned away.
-    const meta = await readMeta(file), { dates, best } = meta, fresh = !best && looksFresh(file);
-    const loose = !meta.camera && !fresh, taken = loose ? null : best || (fresh ? new Date() : null);
-    const found = Object.fromEntries(Object.entries(dates).map(([k, d]) => [k, d instanceof Date ? d.toLocaleString() : d]));
-    if (DEV) console.info('[Colour Hunt] photo received', { name: file.name, type: file.type, size: file.size, lastModified: new Date(file.lastModified).toString(), dates: found, make: meta.make, model: meta.model, software: meta.software, comment: meta.comment, exif: meta.where, kind: meta.kind, fresh });
-    const details = DEV ? `<details class="small grey"><summary>What the app received</summary>${esc(file.name || '(no name)')} · ${esc(file.type || 'no type')} · ${mb(file.size)}<br>File time: ${esc(new Date(file.lastModified).toLocaleString())}<br>Dates found: ${Object.keys(found).length ? esc(Object.entries(found).map(([k, d]) => `${k} ${d}`).join('; ')) : 'none'}<br>Camera: ${esc([meta.make, meta.model].filter(Boolean).join(' ') || 'none')}${meta.software ? ` · software ${esc(meta.software)}` : ''}${meta.comment ? ` · comment ${esc(meta.comment)}` : ''}<br>Exif block: ${esc(meta.where)} · read as: ${esc(meta.kind)}${fresh ? ' · fresh capture' : ''}</details>` : '';
-    const again = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
-    const refuse = (title, body) => popup(`<img class="thumb" src="${URL.createObjectURL(file)}" alt=""><h2>${title}</h2><p>${body}</p><div class="note">Nothing has happened to your photo. It's still in your camera roll.</div>${details}${again}`);
-    if (!loose && !taken) return refuse("We can't tell when this was taken", `This photo doesn't have a date, so it can't go on ${late ? 'this' : "today's"} card.`);
-    if (!loose && dayKey(taken) !== date) return late ? refuse("This wasn't taken that day", `Only photos taken on ${fmt(date)} can go on this card.`) : refuse("This wasn't taken today", "Only photos taken today can go on today's card.");
-    let blob;
-    try { blob = await toSquare(file); } catch { return sheet(`<h2>We couldn't open that one</h2><p>It may be a kind of file Colour Hunt can't read, or it didn't finish loading. Your card hasn't changed.</p>${again}`); }
-    try {
-      const i = await addPhoto(card, blob, (taken || new Date()).getTime(), loose ? meta.kind : fresh ? 'camera' : 'roll');
-      if (late) { go('past', { date, newIdx: i }, { replace: cur().v === 'past' }); toast(`Added to your ${fmt(date)} card.`, taken ? `Taken at ${clock(taken)}` : ''); }
-      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : fresh || loose ? toast("Added to today's card.", `${filled(card)} of ${card.size}`) : toast('Added.', `Taken today at ${clock(taken)}`); }
-    } catch { saveFailed(blob); }
-  }
-}
-
-// ---------- 5 · edit the card ----------
-let ED = { msg: '', swap: null, tray: null };
-V.edit = () => { const card = todayCard();
-  const msg = ED.swap != null ? 'Now tap the square to swap it with.' : ED.tray ? 'Tap the square this photo should go in.' : ED.msg || 'Tap a photo for options. Hold and drag to reorder.';
-  const trayBox = card.tray.length ? `<div class="traybox">Tray · ${card.tray.length} ${card.tray.length === 1 ? 'photo' : 'photos'} · kept with this card<div class="tr">${card.tray.map((id) => `<button data-a="trayPhoto" data-id="${id}" aria-label="Photo in the tray"><img src="${photoURL(S.photos[id])}" alt=""></button>`).join('')}</div>Tap one for options, then choose a square to swap it in.</div>` : '';
-  return `<section class="screen" style="padding-bottom:13px"><div class="orb ambient"></div>${bar('Edit card', '<button class="done" data-a="doneEdit">Done</button>', 'doneEdit')}<p class="status" role="status">${msg}</p>
-  ${cardHTML(card, { edit: true, sel: ED.swap ?? undefined, showNext: true })}<p class="label">Size</p><div class="seg" role="group" aria-label="Card size">${[9, 12, 15].map((n) => `<button data-a="sizeSheet" data-n="${n}" aria-pressed="${n === card.size}">${ico('check')}${n}</button>`).join('')}</div>
-  ${trayBox}<div class="grow" style="min-height:0"></div>${btn(`Tray · ${card.tray.length}`, 'traySheet', 'second', 'style="margin-top:14px"')}</section>`; };
-AFTER.edit = () => enableReorder(root.querySelector('.grid'), { canStart: () => ED.swap == null && !ED.tray, onDone: (changed) => { if (changed) ED.msg = 'Photo reordered.'; render(); } });
-function sizeSheet(n) { const card = todayCard(), f = filled(card), extra = f - n;
-  sheet(`<h2 class="sm">Card size</h2>${tiles(n, 'sizeSheet')}<div class="note">${extra > 0 ? `${extra} ${extra === 1 ? 'photo' : 'photos'} will move to the tray. They stay with this card. Nothing is deleted.` : `All ${f} photos stay on your card. You can change the size again whenever you like.`}</div>${btn(`Make it ${n}`, 'applySize', '', `data-n="${n}"`)}${btn('Cancel', 'closeSheet', 'quiet')}`); }
-async function applySize(n) { const card = todayCard();
-  if (n >= card.size) card.slots = card.slots.concat(Array(n - card.size).fill(null));
-  else { const ids = card.slots.filter(Boolean); card.tray.push(...ids.slice(n)); card.slots = ids.slice(0, n).concat(Array(Math.max(0, n - ids.length)).fill(null)); }
-  card.size = n; await saveCard(card); ED.msg = `Card size changed to ${n}.`; render(); }
-function traySheet() { const card = todayCard();
-  if (!card.tray.length) return sheet(`<h2 class="sm">Tray · 0</h2><p>Photos you move off your card wait here. They stay with this card until you choose to move them back.</p>${btn('Close', 'closeSheet', 'quiet')}`);
-  sheet(`<h2>In the tray</h2><div class="rows">${card.tray.map((id) => `<button class="row" data-a="trayPhoto" data-id="${id}"><img class="thumb" src="${photoURL(S.photos[id])}" alt=""><span class="rt"><span>Kept with this card.</span></span>${ico('chevron', 'chev')}</button>`).join('')}</div>${btn('Close', 'closeSheet', 'quiet')}`); }
-function trayPhotoSheet(id) { const card = todayCard(), e = nextEmpty(card);
-  sheet(`<img class="thumb" src="${photoURL(S.photos[id])}" alt=""><h2 class="sm">In the tray</h2>${e >= 0 ? btn(`Put back in square ${e + 1}`, 'trayPut', '', `data-id="${id}" data-i="${e}"`) : ''}<div class="rows">${rowBtn('arrow', 'Swap onto the card', 'Choose which square it replaces', 'trayChoose', `data-id="${id}"`)}${rowBtn('tray', 'Delete this photo', "Only from Colour Hunt. This can't be undone.", 'trayDelete', `data-id="${id}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`); }
-async function trayPlace(id, i) { const card = todayCard(), out = card.slots[i]; card.tray = card.tray.filter((x) => x !== id); if (out) card.tray.push(out); card.slots[i] = id; await saveCard(card); ED.tray = null; ED.msg = out ? 'Swapped in from the tray.' : `Put back in square ${i + 1}.`; render(); }
-
-// ---------- 6 · past (locked) cards ----------
-V.past = (p) => { const card = S.cards[p.date], n = filled(card), open = card.size - n, y = prevDay(S.today) === p.date;
-  return `<section class="screen" style="--day:${colourOf(card).hex};padding-bottom:25px"><div class="orb ambient"></div>${bar(y ? "Yesterday's card" : 'Past card')}<p class="status" style="padding:19px 0 21px">${weekday(p.date)} · Locked at midnight · ${open ? `${open} ${open === 1 ? 'square' : 'squares'} left open` : 'Complete'}</p>
-  ${cardHTML(card, { newIdx: p.newIdx, showNext: true })}<div class="grow"></div><div class="stack" style="margin-top:20px;gap:11px">${btn(open ? 'Share' : 'Share card', 'share', '', `data-d="${p.date}"`)}${open ? btn('Add late photo', 'add', 'second', `data-d="${p.date}"`) : ''}</div></section>`; };
-
-// ---------- 7 · export and share ----------
-let EX = null;
-V.share = (p) => { const card = S.cards[p.date]; return `<section class="screen"><div class="orb pastel"></div>${bar('Share card')}<div class="preview"><img id="exp" alt="Your ${colourOf(card).name} card as it will be shared" width="286" height="${Math.round(286 * EXPORT_H[card.size] / 1080)}"></div>
-  <p class="center grey small" style="padding:19px 0">${card.size === 15 ? 'Story size · ' : ''}1080 × ${EXPORT_H[card.size]}</p><div class="grow"></div><div class="stack" style="gap:13px">${btn('Share', 'doShare')}${btn('Save image', 'saveImage', 'second')}</div></section>`; };
-AFTER.share = (p) => { const card = S.cards[p.date], col = colourOf(card); EX = null;
-  renderExport(card, S.photos, col).then((blob) => { EX = { blob, name: `colour-hunt-${col.name.replace(' ', '-')}-${fmt(card.date)}.png`, url: URL.createObjectURL(blob) }; const img = document.getElementById('exp'); if (img) img.src = EX.url; });
-  return () => { if (EX) URL.revokeObjectURL(EX.url); }; };
-function download(blob, name) { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
-async function shareFile(blob, name, type, fallbackToast) {
-  const file = new File([blob], name, { type });
-  if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return true; } catch (e) { if (e.name === 'AbortError') return false; } }
-  download(blob, name); toast(fallbackToast); return true;
-}
-
-// ---------- 8 · eyedropper ----------
-const squareOf = (photo) => { const c = S.cards[photo.date]; return c ? c.slots.indexOf(photo.id) : -1; };
-V.photo = (p) => { const ph = S.photos[p.id], card = S.cards[ph.date], i = squareOf(ph), mine = S.swatches.filter((s) => s.photoId === ph.id);
-  return `<section class="screen" style="padding-bottom:50px"><div class="orb pastel"></div>${bar('Photo')}<div class="bigphoto" style="margin-top:56px"><img src="${photoURL(ph)}" alt="Photo in square ${i + 1}"></div>
-  <p class="lead" style="margin-top:25px;line-height:20px">${i >= 0 ? `Square ${i + 1} of ${card.size} · ` : ''}${fmt(ph.date)}, ${clock(ph.takenAt)}</p>
-  ${mine.length ? `<div class="fam" style="margin-top:22px;box-shadow:none;padding:0"><div class="sws">${mine.map((s) => `<button data-a="swatch" data-id="${s.id}" style="background:${s.hex}" aria-label="${s.family}, ${s.hex}"></button>`).join('')}</div></div><p class="grey small" style="padding-top:8px">${mine.length} ${mine.length === 1 ? 'colour' : 'colours'} picked from this photo.</p>` : '<p class="grey small" style="padding-top:42px">No colours picked from this photo yet.</p>'}
-  <div class="grow"></div>${btn(`${ico('dropper')} ${mine.length ? 'Pick another colour' : 'Pick a colour'}`, 'go', '', `data-v="pick" data-id="${ph.id}"`)}</section>`; };
-let PICK = null;
-V.pick = () => `<section class="screen" style="padding-bottom:50px"><div class="orb pastel"></div>${bar('Pick a colour')}<div class="bigphoto" id="stage" style="margin-top:76px"><canvas id="cv" width="600" height="600" aria-label="Photo. Drag to choose a spot."></canvas><div class="stem" id="stem"></div><div class="loupe" id="loupe"><canvas id="lc" width="112" height="112"></canvas></div><div class="target" id="tg"></div></div>
-  <div class="pick"><span class="sq" id="psq"></span><span><b id="pfam">&nbsp;</b><span class="mono" id="phex"></span></span></div><p class="lead" style="margin-top:29px;line-height:20px">Drag across the photo. The circle shows what's under your finger.</p><div class="grow"></div>${btn('Use this colour', 'usePick', 'next')}</section>`;
-AFTER.pick = (p) => { const ph = S.photos[p.id], cv = document.getElementById('cv'), g = cv.getContext('2d', { willReadFrequently: true }), stage = document.getElementById('stage'), lg = document.getElementById('lc').getContext('2d');
-  const el = (id) => document.getElementById(id);
-  const at = (fx, fy) => { const x = Math.min(599, Math.max(0, Math.round(fx * 600))), y = Math.min(599, Math.max(0, Math.round(fy * 600)));
-    const d = g.getImageData(Math.max(0, x - 1), Math.max(0, y - 1), 3, 3).data; let r = 0, gg = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
-    const k = d.length / 4, hex = toHex(Math.round(r / k), Math.round(gg / k), Math.round(b / k)), fam = familyOf(hex);
-    PICK = { hex, family: fam, photoId: ph.id };
-    lg.fillStyle = '#fff'; lg.fillRect(0, 0, 112, 112); lg.drawImage(cv, x - 28, y - 28, 56, 56, 0, 0, 112, 112);
-    const w = stage.clientWidth, px = fx * w, py = fy * w, ly = Math.max(60, py - 92);
-    Object.assign(el('tg').style, { left: px + 'px', top: py + 'px' }); Object.assign(el('loupe').style, { left: px + 'px', top: ly + 56 + 'px', transform: 'translate(-50%, -100%)' });
-    Object.assign(el('stem').style, { left: px + 'px', top: ly + 56 + 'px', height: Math.max(0, py - ly - 63) + 'px' });
-    el('psq').style.background = hex; el('pfam').textContent = fam; el('phex').textContent = hex; };
-  loadImg(photoURL(ph)).then((img) => { g.drawImage(img, 0, 0, 600, 600); at(0.5, 0.55); });
-  const on = (e) => { e.preventDefault(); const r = stage.getBoundingClientRect(); at((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); };
-  let downP = false; stage.addEventListener('pointerdown', (e) => { downP = true; stage.setPointerCapture(e.pointerId); on(e); }); stage.addEventListener('pointermove', (e) => downP && on(e)); stage.addEventListener('pointerup', () => (downP = false));
+// ---------- IndexedDB ----------
+let dbp;
+const open = () => dbp || (dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('colourhunt', 1);
+  r.onupgradeneeded = () => ['kv', 'cards', 'photos', 'swatches'].forEach((s) => r.result.createObjectStore(s));
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+}));
+const tx = async (store, mode, fn) => {
+  const d = await open();
+  return new Promise((res, rej) => { const t = d.transaction(store, mode); const q = fn(t.objectStore(store)); t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error); });
 };
-V.sampled = () => { const ph = S.photos[PICK.photoId], col = colourFor(ph.date);
-  return `<section class="screen" style="padding-bottom:45px">${bar('Sampled colour')}<div class="bigsw" style="--c:${PICK.hex}"></div><h1 class="swname">${PICK.family}</h1><div class="kv" style="margin-top:15px"><span>${cap(PICK.family)} family</span><span class="mono">${PICK.hex}</span></div>
-  <p class="lead" style="margin-top:16px">from your ${col.name} card, ${fmt(ph.date)}</p><div class="grow"></div><div class="stack" style="gap:16px">${btn('Save to library', 'saveSwatch')}${btn('Try another spot', 'back', 'second')}</div></section>`; };
+export const db = {
+  get: (s, k) => tx(s, 'readonly', (o) => o.get(k)),
+  put: (s, k, v) => tx(s, 'readwrite', (o) => o.put(v, k)),
+  del: (s, k) => tx(s, 'readwrite', (o) => o.delete(k)),
+  all: (s) => tx(s, 'readonly', (o) => o.getAll()),
+};
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-// ---------- 9 · library ----------
-V.library = (p) => { const n = S.swatches.length;
-  if (!n) return `<section class="screen has-nav"><div class="orb pastel"></div>${top()}<h1 class="word big">library</h1><div class="grow"></div><h2 class="h-xl" style="margin:0">Your colours will collect here</h2><p class="lead">Open any photo on a card and pick a colour from it. Each shade you find is kept, sorted light to dark.</p><div class="grow"></div>${btn("Go to today's card", 'tab', 'second', 'data-v="today"')}</section>${island('library')}`;
-  const rows = FAMILIES.map((f) => { const list = S.swatches.filter((s) => s.family === f).sort((a, b) => hsl(b.hex)[2] - hsl(a.hex)[2]);
-    return `<div class="fam"><div class="fh">${cap(f)}<span>${list.length}</span></div>${list.length ? `<div class="sws">${list.map((s) => `<button class="${p.mark === s.id ? 'mark' : ''}" data-a="swatch" data-id="${s.id}" style="background:${s.hex}" aria-label="${f}, ${s.hex}"></button>`).join('')}</div>` : '<span class="none">Nothing here yet</span>'}</div>`; }).join('');
-  return `<section class="screen has-nav"><div class="orb pastel"></div>${top()}<h1 class="word big">library</h1><p class="grey" style="padding:24px 0 3px;line-height:20px">${n} ${n === 1 ? 'colour' : 'colours'} found</p>${rows}</section>${island('library')}`; };
-V.swatch = (p) => { const s = S.swatches.find((x) => x.id === p.id), ph = S.photos[s.photoId];
-  return `<section class="screen"><div class="orb pastel"></div>${bar(`${cap(s.family)} family`)}<div class="bigsw" style="--c:${s.hex};box-shadow:none;aspect-ratio:340/320"></div><h1 class="swname" style="margin-top:20px">${s.family}</h1><div class="kv" style="justify-content:flex-end;padding:18px 2px 14px"><span class="mono">${s.hex}</span></div>
-  <div class="found" style="padding-top:16px;align-items:flex-start">${ph ? `<img src="${photoURL(ph)}" alt="">` : ''}<span style="padding-top:6px">Found on · ${colourFor(s.cardDate).name} card${s.square >= 0 ? `, square ${s.square + 1}` : ''} · ${fmt(s.cardDate)}</span></div><div class="grow"></div>
-  <div class="stack" style="margin-top:20px;gap:14px">${btn('Move to another family', 'moveSheet', '', `data-id="${s.id}"`)}${btn('Remove from library', 'removeSheet', 'quiet', `data-id="${s.id}" style="min-height:52px"`)}</div></section>`; };
-function moveSheet(id, pick) { const s = S.swatches.find((x) => x.id === id);
-  sheet(`<h2 class="sm">Move to which family?</h2><div class="rows" role="radiogroup" aria-label="Colour family">${FAMILIES.map((f) => `<button class="famrow" role="radio" aria-checked="${f === pick}" data-a="movePick" data-id="${id}" data-f="${f}"><span class="dot" style="background:${FAMILY_DOT[f]}"></span>${cap(f)}${f === s.family ? '<span class="now">now</span>' : ''}</button>`).join('')}</div>
-  ${pick && pick !== s.family ? btn(`Move to ${pick}`, 'moveDo', '', `data-id="${id}" data-f="${pick}"`) : btn('Select a family', '', 'second', 'disabled')}${btn('Cancel', 'closeSheet', 'quiet')}`); }
 
-// ---------- 10 · cards archive ----------
-V.cards = (p) => { const mode = p.mode || S.settings.cardsView || 'month', list = pastCards();
-  const head = `<div style="display:flex;justify-content:space-between;align-items:center"><h1 class="word big">cards</h1>${mode === 'cal' ? '<button class="pill" data-a="tab" data-v="today" style="margin-top:12px">Today</button>' : ''}</div><div class="toggle" role="group" aria-label="View"><button data-a="cardsMode" data-m="month" aria-pressed="${mode === 'month'}">By month</button><button data-a="cardsMode" data-m="cal" aria-pressed="${mode === 'cal'}">Calendar</button></div>`;
-  const mName = (y, m) => new Date(y, m, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  let body;
-  if (!list.length && mode === 'month') body = `<div class="grow"></div><h2 class="h-xl" style="margin:0">Tonight, today's card moves here</h2><p class="lead">Every card is kept at midnight, finished or not. They'll line up here, newest first.</p><div class="grow"></div>${btn("Go to today's card", 'tab', 'second', 'data-v="today"')}`;
-  else if (mode === 'month') { let last = ''; body = `<p class="grey" style="padding:6px 0 3px;line-height:20px">${list.length} ${list.length === 1 ? 'card' : 'cards'} kept</p>` + list.map((c) => { const d = keyDate(c.date), mn = mName(d.getFullYear(), d.getMonth()), h = mn !== last ? `<h2 class="month">${mn}</h2>` : ''; last = mn;
-      return `${h}<div style="margin-bottom:24px" data-a="openCard" data-d="${c.date}">${cardHTML(c, { wide: true, headAct: 'openCard', headLabel: `Open ${colourOf(c).name} card` })}</div>`; }).join(''); }
-  else { const now = keyDate(S.today), first = list.length ? keyDate(list[list.length - 1].date) : now; body = '';
-    for (let y = now.getFullYear(), m = now.getMonth(); y > first.getFullYear() || (y === first.getFullYear() && m >= first.getMonth()); m--) { if (m < 0) { m = 11; y--; }
-      const lead = new Date(y, m, 1).getDay(), days = new Date(y, m + 1, 0).getDate(); let cells = '<span class="d"></span>'.repeat(lead);
-      for (let d = 1; d <= days; d++) { const k = dayKey(new Date(y, m, d)), c = S.cards[k], ph = c && S.photos[c.slots.find(Boolean)];
-        cells += ph ? `<button class="d has" style="border-color:${colourOf(c).hex}" data-a="${k === S.today ? 'tab' : 'openCard'}" data-v="today" data-d="${k}" aria-label="${fmt(k)}, ${colourOf(c).name}, ${filled(c)} of ${c.size}"><img src="${photoURL(ph)}" alt=""><span>${d}</span></button>` : `<span class="d ${k === S.today ? 'today' : ''}">${d}</span>`; }
-      body += `<div class="cal"><h2 class="month" style="margin:0">${mName(y, m)}</h2><div class="wk">${['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'].map((w) => `<span>${w}</span>`).join('')}</div><div class="days">${cells}</div></div>`; } }
-  return `<section class="screen has-nav"><div class="orb pastel"></div>${top()}${head}${body}</section>${island('cards')}`; };
-
-// ---------- 11 · settings, backup, restore ----------
-V.settings = () => { const st = S.storage || { used: 0, pct: 0 }, nc = Object.values(S.cards).filter((c) => filled(c) > 0).length, np = Object.keys(S.photos).length;
-  return `<section class="screen has-nav"><div class="orb pastel"></div>${bar('Settings', '', 'tabHome')}<h2 class="h-sec">Your photos and colours</h2>
-  <div class="box">Storage used · ${mb(st.used)}<div class="meter" role="img" aria-label="${Math.round(st.pct * 100)} percent of available space used"><i style="width:${Math.max(2, Math.min(100, st.pct * 100))}%"></i></div><span class="small">${nc} ${nc === 1 ? 'card' : 'cards'} · ${np} ${np === 1 ? 'photo' : 'photos'} · ${S.swatches.length} ${S.swatches.length === 1 ? 'colour' : 'colours'}</span></div>
-  ${nearlyFull() ? '<div class="note warm" style="margin-top:14px">Nearly out of space. Export a backup, then move it off this phone.</div>' : ''}
-  <div class="rows" style="margin-top:18px">${rowBtn('export', 'Export backup', S.settings.lastBackup ? `Last backup ${fmt(S.settings.lastBackup)}` : 'No backup yet', 'go', 'data-v="backup"')}${rowBtn('restore', 'Restore from backup', 'Add cards from a backup file', 'go', 'data-v="restore"')}</div>
-  <h2 class="h-sec">Cards</h2><button class="line" data-a="defaultSheet">New cards start at<span>${S.settings.defaultSize || 15} photos ${ico('chevron')}</span></button>
-  <h2 class="h-sec">About</h2><button class="line" data-a="go" data-v="about">How Colour Hunt works<span>${ico('chevron')}</span></button><div class="line">Version<span>1.0</span></div><div class="line">Website<span class="mono">${SITE}</span></div></section>${island('settings')}`; };
-V.about = () => `<section class="screen"><div class="orb pastel"></div>${bar('About')}<p style="font-weight:500;margin-top:32px;line-height:21px">How Colour<br>Hunt works</p><div style="margin-top:76px">${howSteps()}</div><div class="note" style="margin-top:40px">A card is yours to keep, finished or not. No likes, no scores.</div><div class="grow"></div>${btn('Home screen setup', 'setupSheet', 'second')}</section>`;
-const counts = () => [['Cards', Object.values(S.cards).filter((c) => filled(c) > 0).length], ['Photos', Object.keys(S.photos).length], ['Colours', S.swatches.length], ['File size', `about ${mb(Object.values(S.photos).reduce((n, p) => n + p.blob.size, 0) * 1.37 + 2048)}`]];
-const facts = (rows) => `<div class="facts">${rows.map(([a, b]) => `<div><span>${a}</span><span>${b}</span></div>`).join('')}</div>`;
-V.backup = () => `<section class="screen" style="padding-bottom:44px"><div class="orb pastel"></div>${bar('Export backup')}<h1 class="h-xl">Everything,<br>in one file</h1><p class="lead" style="margin-top:68px">Your cards, photos and colours live only on this phone. A backup file is how you keep them if the phone is lost or replaced.</p>${facts(counts())}<div class="grow"></div>${btn('Create backup file', 'makeBackup', '', 'style="margin-top:20px"')}</section>`;
-async function makeBackup() {
-  toast('Preparing your backup…');
-  const photos = await Promise.all(Object.values(S.photos).map(async (p) => ({ id: p.id, date: p.date, takenAt: p.takenAt, source: p.source, data: await blobToData(p.blob) })));
-  const blob = new Blob([JSON.stringify({ app: 'colour-hunt', v: 1, made: S.today, cards: Object.values(S.cards), swatches: S.swatches, photos })], { type: 'application/json' });
-  const ok = await shareFile(blob, `colour-hunt-backup-${fmt(S.today)}.json`, 'application/json', 'Backup file saved.');
-  if (ok) { S.settings.lastBackup = S.today; await saveSettings(); }
-}
-V.restore = (p) => `<section class="screen"><div class="orb pastel"></div>${bar('Restore from backup')}<h1 class="h-xl">Bring cards back</h1><p class="lead" style="margin-top:60px">Choose a Colour Hunt backup file. You'll see what's inside before anything changes on this phone.</p>
-  ${p.bad ? `<div class="note warm" style="margin-top:28px"><b style="font-weight:500">That file isn't a Colour Hunt backup.</b><br>Backups are named colour-hunt-backup and a date. Nothing on this phone has changed.</div>` : '<div class="note" style="margin-top:28px">Restoring only adds. Cards and colours already on this phone are never replaced or removed.</div>'}<div class="grow"></div>${btn(p.bad ? 'Choose a different file' : 'Choose backup file', 'pickBackup')}</section>`;
-let RS = null;
-V.confirmRestore = () => `<section class="screen"><div class="orb pastel"></div>${bar('Restore from backup')}<h1 class="h-xl">Here's what's in<br>this backup</h1><p class="lead">made on ${fmt(RS.made)}</p>${facts([['Cards to add', RS.cards.length], ['Colours to add', RS.swatches.length], ['Already on this phone', `${RS.have} ${RS.have === 1 ? 'card' : 'cards'}`]])}
-  <div class="note" style="margin-top:20px">${RS.cards.length || RS.swatches.length ? `The ${RS.have} ${RS.have === 1 ? 'card' : 'cards'} you already have stay exactly as they are.` : 'Everything in this backup is already on this phone.'}</div><div class="grow"></div><div class="stack">${RS.cards.length || RS.swatches.length ? btn('Add to this phone', 'doRestore') : ''}${btn('Cancel', 'back', 'quiet')}</div></section>`;
-function pickBackup() {
-  const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
-  input.onchange = async () => { const f = input.files[0]; if (!f) return;
-    try { const d = JSON.parse(await f.text()); if (d.app !== 'colour-hunt' || !Array.isArray(d.cards) || !Array.isArray(d.photos)) throw 0;
-      const cards = d.cards.filter((c) => /^\d{4}-\d\d-\d\d$/.test(c.date) && !S.cards[c.date]), ids = new Set(cards.flatMap((c) => [...c.slots, ...(c.tray || [])]).filter(Boolean));
-      RS = { made: d.made || S.today, cards, photos: d.photos.filter((p) => ids.has(p.id)), swatches: (d.swatches || []).filter((s) => !S.swatches.some((x) => x.id === s.id)), have: d.cards.length - cards.length };
-      go('confirmRestore', {}, { replace: true });
-    } catch { go('restore', { bad: true }, { replace: true }); } };
-  input.click();
-}
-async function doRestore() {
+// ---------- capture date + where the image came from ----------
+// Everything the photo says about itself, read from the original file before anything is resized or converted:
+// every date field, and the camera make/model (a photo straight from a camera has them; a screenshot or an image
+// saved from the web or a chat usually has neither). JPEG, HEIC and PNG are covered: the Exif block is found by
+// walking JPEG segments or PNG chunks, or by its signature anywhere in the file. XMP is read too.
+// Times are the wall-clock time where the photo was taken.
+const HEAD = 1024 * 1024, WHOLE = 48 * 1024 * 1024;
+export async function readMeta(file) {
+  const dates = {}, info = {};
+  let where = 'none';
   try {
-    for (const p of RS.photos) { const photo = { id: p.id, date: p.date, takenAt: p.takenAt, source: p.source, blob: await dataToBlob(p.data) }; await db.put('photos', p.id, photo); S.photos[p.id] = photo; }
-    for (const c of RS.cards) { const card = { date: c.date, size: [9, 12, 15].includes(c.size) ? c.size : 15, slots: c.slots.map((x) => x || null), tray: c.tray || [] }; await saveCard(card); S.cards[c.date] = card; }
-    for (const s of RS.swatches) { await db.put('swatches', s.id, s); S.swatches.push(s); }
-    await refreshStorage(); const a = RS.cards.length, b = RS.swatches.length; RS = null; go('settings', {}, { reset: true }); toast('Restored.', `${a} ${a === 1 ? 'card' : 'cards'} and ${b} ${b === 1 ? 'colour' : 'colours'} added`);
-  } catch { saveFailed(); }
+    let buf = await file.slice(0, HEAD).arrayBuffer(), tiff = findTiff(buf);
+    if (tiff < 0 && file.size > HEAD && file.size <= WHOLE) { buf = await file.arrayBuffer(); tiff = findTiff(buf); if (tiff >= 0) where = 'deep in file'; }   // HEIC can keep its Exif block after the image data
+    else if (tiff >= 0) where = 'file start';
+    if (tiff >= 0) { try { const t = tiffMeta(new DataView(buf), tiff); Object.assign(dates, t.dates); Object.assign(info, t.info); } catch { where = 'damaged Exif'; } }
+    const text = new TextDecoder('latin1').decode(buf.byteLength > 4 * HEAD ? buf.slice(0, 4 * HEAD) : buf);
+    for (const [name, tag] of [['XMP DateTimeOriginal', 'exif:DateTimeOriginal'], ['XMP CreateDate', 'xmp:CreateDate'], ['XMP DateCreated', 'photoshop:DateCreated']]) {
+      const m = text.match(new RegExp(tag + '(?:="|>)(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2})(?::(\\d{2}))?'));
+      if (m && m[1] !== '0000') dates[name] = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    }
+    for (const [k, tag] of [['make', 'tiff:Make'], ['model', 'tiff:Model']]) { const m = text.match(new RegExp(tag + '(?:="|>)([^"<]{1,60})')); if (m && !info[k]) info[k] = m[1].trim(); }
+    if (/<exif:UserComment>[\s\S]{0,200}?Screenshot/i.test(text) || /exif:UserComment="Screenshot/i.test(text)) info.comment = info.comment || 'Screenshot';
+  } catch { /* unreadable: nothing found */ }
+  const best = dates.DateTimeOriginal || dates.CreateDate || dates['XMP DateTimeOriginal'] || dates['XMP CreateDate'] || dates['XMP DateCreated'] || dates.DateTime || null;
+  const camera = !!(info.make || info.model);
+  const png = file.type === 'image/png' || /\.png$/i.test(file.name || '');
+  const kind = camera ? 'camera' : /screenshot/i.test(info.comment || '') || png ? 'screenshot' : 'saved';
+  return { dates, best, camera, kind, where, ...info };
 }
-const setupSheet = () => sheet(`<h2>Set up your phone</h2><div class="rows">${rowBtn('phone', 'iPhone', 'Show the Safari steps', 'go', 'data-v="iphone" data-about="1"')}${rowBtn('phone', 'Android', 'Show install options', 'go', 'data-v="android" data-about="1"')}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
-
-// ---------- actions ----------
-const A = {
-  back, closeSheet,
-  go: (el) => go(el.dataset.v, { id: el.dataset.id, fromAbout: !!el.dataset.about }),
-  ob: (el) => go(el.dataset.v),
-  tab: (el) => go(el.dataset.v, {}, { reset: true }),
-  tabHome: () => go('today', {}, { reset: true }),
-  afterReveal: () => { if (standalone) return go('size'); if (isIOS) return go('iphone'); if (isAndroid) return go('android');
-    sheet(`<h2>Set up your phone</h2><div class="rows">${rowBtn('phone', 'iPhone', 'Show the Safari steps', 'ob', 'data-v="iphone"')}${rowBtn('phone', 'Android', 'Show install options', 'ob', 'data-v="android"')}</div>${btn('Skip for now', 'ob', 'quiet', 'data-v="size"')}`); },
-  install: async () => { if (S.installPrompt) { S.installPrompt.prompt(); await S.installPrompt.userChoice.catch(() => {}); S.installPrompt = null; } if (!S.settings.onboarded) go('size'); else back(); },
-  obSize: (el) => go('size', { n: +el.dataset.n }, { replace: true }),
-  startHunting: async (el) => { S.settings.onboarded = true; S.settings.defaultSize = +el.dataset.n; S.settings.lastDay = S.today; await saveSettings(); const c = await ensureToday(); if (!filled(c) && c.size !== S.settings.defaultSize) { c.size = S.settings.defaultSize; c.slots = Array(c.size).fill(null); await saveCard(c); } go('today', {}, { reset: true }); },
-  startDay: () => go('today', {}, { reset: true }),
-  seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: prevDay(S.today) }); },
-  add: (el) => openAdd(S.cards[el.dataset.d] || todayCard()),
-  camera: () => openAdd(todayCard()),
-  pick: (el) => { closeSheet(); pickPhoto(el.dataset.d); },
-  edit: () => { ED = { msg: '', swap: null, tray: null }; go('edit'); },
-  doneEdit: () => go('today', {}, { reset: true }),
-  cell: async (el) => { const i = +el.dataset.i, v = cur().v, date = el.closest('.grid').dataset.d, card = S.cards[date], id = card.slots[i];
-    if (v !== 'edit') return id && go('photo', { id });
-    if (ED.tray) return trayPlace(ED.tray, i);
-    if (ED.swap != null) { if (ED.swap !== i) { [card.slots[i], card.slots[ED.swap]] = [card.slots[ED.swap], card.slots[i]]; await saveCard(card); ED.msg = 'Photos swapped.'; } ED.swap = null; return render(); }
-    if (!id) return;
-    sheet(`<h2 class="sm">Square ${i + 1}</h2><div class="rows">${rowBtn('arrow', 'Swap with another square', 'Choose the square it trades places with', 'swapStart', `data-i="${i}"`)}${rowBtn('tray', 'Move to tray', 'Keeps the photo and frees the square', 'toTray', `data-i="${i}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`); },
-  swapStart: (el) => { ED.swap = +el.dataset.i; render(); },
-  toTray: async (el) => { const card = todayCard(), i = +el.dataset.i; card.tray.push(card.slots[i]); card.slots[i] = null; await saveCard(card); ED.msg = 'Photo moved to the tray.'; render(); },
-  sizeSheet: (el) => sizeSheet(+el.dataset.n),
-  applySize: (el) => applySize(+el.dataset.n),
-  traySheet, trayPhoto: (el) => trayPhotoSheet(el.dataset.id),
-  trayPut: (el) => trayPlace(el.dataset.id, +el.dataset.i),
-  trayChoose: (el) => { ED.tray = el.dataset.id; ED.swap = null; render(); },
-  trayDelete: (el) => sheet(`<img class="thumb" src="${photoURL(S.photos[el.dataset.id])}" alt=""><h2>Delete this photo?</h2><p>It will be removed from Colour Hunt for good. If it came from your camera roll, that copy is untouched.</p>${btn('Delete photo', 'trayDeleteDo', '', `data-id="${el.dataset.id}"`)}${btn('Keep it', 'closeSheet', 'quiet')}`),
-  trayDeleteDo: async (el) => { const id = el.dataset.id, card = todayCard(); card.tray = card.tray.filter((x) => x !== id); await saveCard(card); await db.del('photos', id); delete S.photos[id]; dropURL(id); refreshStorage(); ED.msg = 'Photo deleted.'; render(); },
-  openCard: (el) => go('past', { date: el.dataset.d }),
-  share: (el) => go('share', { date: el.dataset.d }),
-  doShare: async () => { if (EX) await shareFile(EX.blob, EX.name, 'image/png', 'Image saved.'); },
-  saveImage: () => { if (EX) { download(EX.blob, EX.name); toast('Image saved.'); } },
-  usePick: () => PICK && go('sampled'),
-  saveSwatch: async () => { const ph = S.photos[PICK.photoId], s = { id: uid(), hex: PICK.hex, family: PICK.family, photoId: ph.id, cardDate: ph.date, square: squareOf(ph), createdAt: Date.now() };
-    await db.put('swatches', s.id, s); S.swatches.push(s); S.stack = S.stack.filter((x) => x.v !== 'pick' && x.v !== 'sampled'); render(); toast('Saved to your library.', `${cap(s.family)} family`); },
-  swatch: (el) => go('swatch', { id: el.dataset.id }),
-  moveSheet: (el) => moveSheet(el.dataset.id),
-  movePick: (el) => moveSheet(el.dataset.id, el.dataset.f),
-  moveDo: async (el) => { const s = S.swatches.find((x) => x.id === el.dataset.id); s.family = el.dataset.f; await db.put('swatches', s.id, s); go('library', { mark: s.id }, { reset: true }); toast(`Moved to ${s.family}.`); },
-  removeSheet: (el) => sheet(`<h2 class="sm">Remove this colour?</h2><p>This only removes the swatch from your library. The original photo stays on its card.</p>${btn('Remove from library', 'removeDo', '', `data-id="${el.dataset.id}"`)}${btn('Cancel', 'closeSheet', 'quiet')}`),
-  removeDo: async (el) => { await db.del('swatches', el.dataset.id); S.swatches = S.swatches.filter((x) => x.id !== el.dataset.id); go('library', {}, { reset: true }); toast('Removed from your library.'); },
-  cardsMode: async (el) => { S.settings.cardsView = el.dataset.m; await saveSettings(); go('cards', { mode: el.dataset.m }, { replace: true }); },
-  defaultSheet: () => sheet(`<h2>New cards start at</h2><p>Choose a size for new cards.</p><div class="tiles">${[9, 12, 15].map((n) => `<button class="tile" style="height:64px" data-a="defaultSet" data-n="${n}" aria-pressed="${n === (S.settings.defaultSize || 15)}"><span style="font-size:14px;font-weight:500">${n} photos</span></button>`).join('')}</div>${btn('Cancel', 'closeSheet', 'quiet')}`),
-  defaultSet: async (el) => { S.settings.defaultSize = +el.dataset.n; await saveSettings(); render(); },
-  setupSheet, makeBackup, pickBackup, doRestore,
-};
-document.addEventListener('click', (e) => { if (S.justDragged) return; const el = e.target.closest('[data-a]'); if (!el || el.disabled || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el, e); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
-
-// ---------- boot ----------
-addEventListener('online', () => { S.online = true; if (cur()?.v === 'today') render(); });
-addEventListener('offline', () => { S.online = false; if (cur()?.v === 'today') render(); });
-addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installPrompt = e; });
-async function rollover() {            // a new colour day begins at local midnight: new colour, fresh card
-  const k = dayKey(); if (k === S.today) return;
-  S.today = k; await ensureToday();
-  if (S.settings.onboarded) { S.settings.lastDay = k; await saveSettings(); go('newday', {}, { reset: true }); }
+function findTiff(buf) {
+  const v = new DataView(buf), b = new Uint8Array(buf);
+  if (b.length < 16) return -1;
+  if (v.getUint16(0) === 0xffd8) {                              // JPEG: walk the segments up to the image data
+    for (let o = 2; o + 10 < b.length;) {
+      const mk = v.getUint16(o), len = v.getUint16(o + 2);
+      if ((mk & 0xff00) !== 0xff00 || mk === 0xffda) break;
+      if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966 && v.getUint16(o + 8) === 0) return o + 10;
+      o += 2 + len;
+    }
+  } else if (v.getUint32(0) === 0x89504e47) {                   // PNG: the eXIf chunk holds a bare TIFF block
+    for (let o = 8; o + 12 < b.length;) {
+      const len = v.getUint32(o), type = v.getUint32(o + 4);
+      if (type === 0x65584966) return o + 8;
+      if (type === 0x49444154 || type === 0x49454e44) break;
+      o += 12 + len;
+    }
+    return -1;
+  }
+  for (let o = b.indexOf(0x45); o >= 0 && o + 14 < b.length; o = b.indexOf(0x45, o + 1)) {   // anything else (HEIC, odd JPEGs): "Exif\0\0" then II or MM
+    if (v.getUint32(o) === 0x45786966 && v.getUint16(o + 4) === 0 && [0x4949, 0x4d4d].includes(v.getUint16(o + 6))) return o + 6;
+  }
+  return -1;
 }
-// One clock drives the countdown and the day change. It ticks every second, fires again exactly at midnight,
-// and runs whenever the app comes back to the foreground, so neither is ever stale.
-let midnightTimer;
-function tick() {
-  if (dayKey() !== S.today) rollover();
-  else { const el = document.getElementById('left'); if (el) el.textContent = timeLeft(); }
-  clearTimeout(midnightTimer); midnightTimer = setTimeout(tick, msToMidnight() + 5);
+function tiffMeta(v, t) {
+  const le = v.getUint16(t) === 0x4949, u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
+  // each entry: where its bytes are (inline when they fit in four bytes) and how many
+  const ifd = (off) => { const out = {}; for (let i = 0, n = u16(t + off); i < n; i++) { const e = t + off + 2 + i * 12, count = u32(e + 4), type = u16(e + 2), size = count * ([0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8][type] || 1); out[u16(e)] = { at: size <= 4 ? e + 8 : t + u32(e + 8), n: size, ptr: u32(e + 8) }; } return out; };
+  const str = (e, skip = 0, max = 80) => { if (!e) return ''; let s = ''; for (let i = skip; i < Math.min(e.n, max + skip); i++) { const c = v.getUint8(e.at + i); if (!c) { if (s) break; continue; } s += String.fromCharCode(c); } return s.trim(); };
+  const date = (e) => { const m = str(e, 0, 19).match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/); return m && m[1] !== '0000' ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null; };
+  const dates = {}, info = {}, put = (o, k, x) => { if (x) o[k] = x; };
+  const ifd0 = ifd(u32(t + 4));
+  put(dates, 'DateTime', date(ifd0[0x0132])); put(info, 'make', str(ifd0[0x010f])); put(info, 'model', str(ifd0[0x0110])); put(info, 'software', str(ifd0[0x0131]));
+  if (ifd0[0x8769]) {
+    const ex = ifd(ifd0[0x8769].ptr);
+    put(dates, 'DateTimeOriginal', date(ex[0x9003])); put(dates, 'CreateDate', date(ex[0x9004])); put(info, 'comment', str(ex[0x9286], 8));
+    const z = str(ex[0x9011], 0, 6); if (/^[+-]\d\d:\d\d$/.test(z)) dates.OffsetTimeOriginal = z;
+  }
+  return { dates, info };
 }
-setInterval(tick, 1000); tick();
-document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && tick());
-addEventListener('pageshow', tick); addEventListener('focus', tick);
+// A photo with no date that has just come from the phone's camera. iPhone hands a new capture to the page as
+// "image.jpg" (or .heic) stamped with the current time; a library photo, screenshot or saved file keeps its own name.
+export const FRESH_MS = 5 * 60 * 1000;
+export const looksFresh = (file, now = Date.now()) => /^image\.(jpe?g|heic|heif)$/i.test(file.name || '') && now - file.lastModified < FRESH_MS && file.lastModified - now < 60 * 1000;
 
-(async function boot() {
-  S.settings = (await db.get('kv', 'settings')) || {};
-  for (const c of await db.all('cards')) S.cards[c.date] = c;
-  for (const p of await db.all('photos')) S.photos[p.id] = p;
-  S.swatches = await db.all('swatches');
-  navigator.storage?.persist?.().catch(() => {});
-  await refreshStorage();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  if (!S.settings.onboarded) return go(standalone && isIOS ? 'allset' : 'welcome', {}, { reset: true });
-  await ensureToday();
-  if (S.settings.lastDay !== S.today) { S.settings.lastDay = S.today; await saveSettings(); return go('newday', {}, { reset: true }); }
-  go('today', {}, { reset: true });
-})();
+// ---------- images ----------
+// Centre-crop a picked photo to a square JPEG. The phone's EXIF orientation is applied, so photos are never saved sideways.
+export async function toSquare(file, size = 1080) {
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }); }
+  const w = img.width, h = img.height;
+  if (!w || !h) throw new Error('unreadable');
+  const s = Math.min(w, h), c = document.createElement('canvas'); c.width = c.height = size;
+  c.getContext('2d').drawImage(img, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size);
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.86));
+}
+const urls = new Map();
+export const photoURL = (p) => { if (!urls.has(p.id)) urls.set(p.id, URL.createObjectURL(p.blob)); return urls.get(p.id); };
+export const dropURL = (id) => { if (urls.has(id)) { URL.revokeObjectURL(urls.get(id)); urls.delete(id); } };
+export const blobToData = (b) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+export const dataToBlob = async (d) => (await fetch(d)).blob();
+export const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+
+// ---------- the exported card: fixed 1080 width and header, only the rows change ----------
+export const EXPORT_H = { 9: 1200, 12: 1560, 15: 1920 };
+export async function renderExport(card, photos, colour) {
+  const W = 1080, H = EXPORT_H[card.size], M = 38, CELL = 324, GAP = 16, TOP = 132;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  try { await Promise.all([document.fonts.load('500 44px Inter'), document.fonts.load('400 30px Inter')]); } catch { /* falls back to system font */ }
+  const rr = (x, y, w, h, r) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); };
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  g.fillStyle = colour.hex; rr(M, 62, 36, 36, 10); g.fill(); g.strokeStyle = '#eef0f3'; g.lineWidth = 2; g.stroke();
+  g.textBaseline = 'middle'; g.fillStyle = '#1f2024'; g.font = '500 48px Inter, system-ui, sans-serif'; g.fillText(colour.name, M + 54, 82);
+  const nameW = g.measureText(colour.name).width;
+  g.fillStyle = '#6b7079'; g.font = '400 34px Inter, system-ui, sans-serif';
+  g.fillText('·', M + 54 + nameW + 46, 82); g.fillText(fmt(card.date), M + 54 + nameW + 86, 82);
+  const filled = card.slots.filter(Boolean).length; g.textAlign = 'right'; g.fillText(`${filled}/${card.size}`, W - M, 82); g.textAlign = 'left';
+  for (let i = 0; i < card.size; i++) {
+    const x = M + (i % 3) * (CELL + GAP), y = TOP + Math.floor(i / 3) * (CELL + GAP), p = photos[card.slots[i]];
+    g.save(); rr(x, y, CELL, CELL, 28); g.clip();
+    if (p) g.drawImage(await loadImg(photoURL(p)), x, y, CELL, CELL); else { g.fillStyle = '#f7f8fa'; g.fillRect(x, y, CELL, CELL); }
+    g.restore();
+  }
+  g.fillStyle = '#6b7079'; g.font = '400 24px "JetBrains Mono", ui-monospace, monospace'; g.textAlign = 'right';
+  g.fillText(SITE, W - M, H - (H - TOP - (card.size / 3) * (CELL + GAP) + GAP) / 2);
+  return new Promise((res) => c.toBlob(res, 'image/png'));
+}
+// The address shown on exported cards and in Settings: wherever the app is being served from.
+export const SITE = (location.host + location.pathname).replace(/index\.html$/, '').replace(/\/$/, '');
