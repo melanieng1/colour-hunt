@@ -1,5 +1,5 @@
 import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, msToMidnight, prevDay, colourFor, inkOn, hsl, familyOf, toHex,
-  db, uid, readDates, looksFresh, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
+  db, uid, readMeta, looksFresh, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
 import { markSVG } from './mark.js';
 
 // ---------- state ----------
@@ -71,7 +71,22 @@ function sheet(html) {
   swipeToClose(el, el.firstElementChild);
   el.querySelector('button, [tabindex]')?.focus({ preventScroll: true });
 }
-function closeSheet() { document.getElementById('veil')?.remove(); }
+function closeSheet() {
+  const el = document.getElementById('veil'); if (!el) return;
+  if (!el.classList.contains('pop')) return el.remove();
+  el.removeAttribute('id'); el.classList.add('out'); setTimeout(() => el.remove(), 170);   // a popup leaves the way it came in
+}
+// Photo errors show as a card in the middle of the screen, over a dimmed, blurred backdrop. Tapping the backdrop closes it.
+function popup(html) {
+  closeSheet(); document.querySelector('.toast')?.remove();
+  const el = document.createElement('div'); el.className = 'veil pop'; el.id = 'veil';
+  el.innerHTML = `<div class="popup" role="alertdialog" aria-modal="true">${html}</div>`;
+  el.addEventListener('click', (e) => { if (e.target === el) closeSheet(); });
+  document.body.appendChild(el);
+  el.querySelector('button')?.focus({ preventScroll: true });
+}
+// Development builds (this computer, or a phone reaching it over the local network) show extra detail for debugging.
+const DEV = /^(localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|.+\.(local|localhost|test))$/.test(location.hostname);
 // Every sheet follows the finger when pulled down; past 30% of its height, or on a quick flick, it closes. Otherwise it springs back.
 function swipeToClose(veil, sh) {
   let y0 = null, dy = 0, vel = 0, lastY = 0, lastT = 0, dragging = false;
@@ -183,7 +198,7 @@ function enableReorder(grid, { canStart = () => true, onDone, trash = false } = 
   const follow = (x, y) => {
     d.me.el.style.transform = `translate(${x - d.x}px, ${y - d.y}px) scale(1.05)`;
     if (bin) {                                            // over the trash can: it grows and turns red; reordering is paused
-      const r = bin.getBoundingClientRect(), hot = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)) < 52;
+      const r = bin.getBoundingClientRect(), hot = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)) < Math.max(44, r.width * 0.8);
       if (hot !== d.hot) { d.hot = hot; bin.classList.toggle('hot', hot); if (hot) { navigator.vibrate?.(8); d.to = d.from; place(); } }
       if (hot) return;
     }
@@ -195,7 +210,11 @@ function enableReorder(grid, { canStart = () => true, onDone, trash = false } = 
     const items = [...grid.querySelectorAll('.cell[data-i]')].filter((el) => el.querySelector('img.ph')).map((el) => ({ el, i: +el.dataset.i, rect: el.getBoundingClientRect() }));
     const me = items.find((it) => it.el === cell); if (!me) return;
     d = { items, me, rects: items.map((it) => it.rect), from: items.indexOf(me), to: items.indexOf(me), x, y, hot: false };
-    if (trash) { bin = document.createElement('div'); bin.className = 'bin'; bin.setAttribute('aria-hidden', 'true'); bin.innerHTML = ico('trash'); document.body.appendChild(bin); bin.getBoundingClientRect(); bin.classList.add('in'); }
+    if (trash) { bin = document.createElement('div'); bin.className = 'bin'; bin.setAttribute('aria-hidden', 'true'); bin.innerHTML = ico('trash'); document.body.appendChild(bin);
+      const b = document.querySelector('.cta-fixed .btn')?.getBoundingClientRect(), g = grid.getBoundingClientRect();   // just above the Add photo button, right edges aligned
+      if (b) { const roomy = b.top - g.bottom >= 74, size = roomy ? 56 : 44;      // on a tall card there is little room: stay off the grid and rest on the button's top edge instead
+        Object.assign(bin.style, { width: size + 'px', height: size + 'px', left: b.right - size + 'px', top: Math.max(g.bottom + 6, b.top - 10 - size) + 'px' }); }
+      bin.getBoundingClientRect(); bin.classList.add('in'); }
     grid.classList.add('reordering'); cell.classList.add('held'); navigator.vibrate?.(10); follow(x, y);
   };
   const end = async (commit) => {
@@ -281,23 +300,26 @@ async function handleFile(file, date) {
     const card = S.cards[date], late = locked(card);
     const pickAgain = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
     if (!file.type.startsWith('image/') && !IMAGE_NAME.test(file.name || '')) return sheet(`<h2>That isn't a photo</h2><p>Colour Hunt can only add images. Your card hasn't changed.</p>${pickAgain}`);   // "Choose File" can return anything
-    // The date is read from the original file, before any resizing. A photo with no date that has just come from
-    // the phone's camera is trusted as taken now; anything else without a date is turned away.
-    const { dates, best } = await readDates(file), fresh = !best && looksFresh(file), taken = best || (fresh ? new Date() : null);
-    const seen = { name: file.name, type: file.type, size: file.size, lastModified: new Date(file.lastModified).toString(), dates: Object.fromEntries(Object.entries(dates).map(([k, d]) => [k, String(d)])), fresh };
-    console.info('[Colour Hunt] photo received', seen);
-    const details = `<details class="small grey"><summary>What the app received</summary>${esc(file.name || '(no name)')} · ${esc(file.type || 'no type')} · ${mb(file.size)}<br>File time: ${esc(new Date(file.lastModified).toLocaleString())}<br>Dates found: ${Object.keys(dates).length ? esc(Object.entries(dates).map(([k, d]) => `${k} ${d instanceof Date ? d.toLocaleString() : d}`).join('; ')) : 'none'}</details>`;
-    const thumb = `<img class="thumb" src="${URL.createObjectURL(file)}" alt="">`;
+    // Everything is read from the original file, before any resizing. The rules, in order:
+    // 1. a screenshot or saved image (no camera make/model) always goes on the card, whatever its date;
+    // 2. a camera photo with a readable date must have been taken on the card's day;
+    // 3. a photo with no date that has just come from the phone's camera is trusted as taken now;
+    // 4. anything else with no date is turned away.
+    const meta = await readMeta(file), { dates, best } = meta, fresh = !best && looksFresh(file);
+    const loose = !meta.camera && !fresh, taken = loose ? null : best || (fresh ? new Date() : null);
+    const found = Object.fromEntries(Object.entries(dates).map(([k, d]) => [k, d instanceof Date ? d.toLocaleString() : d]));
+    if (DEV) console.info('[Colour Hunt] photo received', { name: file.name, type: file.type, size: file.size, lastModified: new Date(file.lastModified).toString(), dates: found, make: meta.make, model: meta.model, software: meta.software, comment: meta.comment, exif: meta.where, kind: meta.kind, fresh });
+    const details = DEV ? `<details class="small grey"><summary>What the app received</summary>${esc(file.name || '(no name)')} · ${esc(file.type || 'no type')} · ${mb(file.size)}<br>File time: ${esc(new Date(file.lastModified).toLocaleString())}<br>Dates found: ${Object.keys(found).length ? esc(Object.entries(found).map(([k, d]) => `${k} ${d}`).join('; ')) : 'none'}<br>Camera: ${esc([meta.make, meta.model].filter(Boolean).join(' ') || 'none')}${meta.software ? ` · software ${esc(meta.software)}` : ''}${meta.comment ? ` · comment ${esc(meta.comment)}` : ''}<br>Exif block: ${esc(meta.where)} · read as: ${esc(meta.kind)}${fresh ? ' · fresh capture' : ''}</details>` : '';
     const again = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
-    const safe = `<div class="note">Nothing has happened to your photo. It's still in your camera roll.</div>`;
-    if (!taken) return sheet(`${thumb}<h2>We can't tell when this was taken</h2><p>Screenshots and saved images often don't carry a date, so this one can't go on ${late ? 'this' : "today's"} card.</p>${safe}${details}${again}`);
-    if (dayKey(taken) !== date) return sheet(`${thumb}<h2>This one's from another day</h2><p>It was taken on ${fmt(dayKey(taken))}. ${late ? `This card only takes photos from ${fmt(date)}.` : `Today's card only takes photos from today, ${fmt(date)}.`}</p>${safe}${again}`);
+    const refuse = (title, body) => popup(`<img class="thumb" src="${URL.createObjectURL(file)}" alt=""><h2>${title}</h2><p>${body}</p><div class="note">Nothing has happened to your photo. It's still in your camera roll.</div>${details}${again}`);
+    if (!loose && !taken) return refuse("We can't tell when this was taken", `This photo doesn't have a date, so it can't go on ${late ? 'this' : "today's"} card.`);
+    if (!loose && dayKey(taken) !== date) return late ? refuse("This wasn't taken that day", `Only photos taken on ${fmt(date)} can go on this card.`) : refuse("This wasn't taken today", "Only photos taken today can go on today's card.");
     let blob;
     try { blob = await toSquare(file); } catch { return sheet(`<h2>We couldn't open that one</h2><p>It may be a kind of file Colour Hunt can't read, or it didn't finish loading. Your card hasn't changed.</p>${again}`); }
     try {
-      const i = await addPhoto(card, blob, taken.getTime(), fresh ? 'camera' : 'roll');
-      if (late) { go('past', { date, newIdx: i }, { replace: cur().v === 'past' }); toast(`Added to your ${fmt(date)} card.`, `Taken at ${clock(taken)}`); }
-      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : fresh ? toast("Added to today's card.", `${filled(card)} of ${card.size}`) : toast('Added.', `Taken today at ${clock(taken)}`); }
+      const i = await addPhoto(card, blob, (taken || new Date()).getTime(), loose ? meta.kind : fresh ? 'camera' : 'roll');
+      if (late) { go('past', { date, newIdx: i }, { replace: cur().v === 'past' }); toast(`Added to your ${fmt(date)} card.`, taken ? `Taken at ${clock(taken)}` : ''); }
+      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : fresh || loose ? toast("Added to today's card.", `${filled(card)} of ${card.size}`) : toast('Added.', `Taken today at ${clock(taken)}`); }
     } catch { saveFailed(blob); }
   }
 }
@@ -462,7 +484,7 @@ const A = {
   seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: prevDay(S.today) }); },
   add: (el) => openAdd(S.cards[el.dataset.d] || todayCard()),
   camera: () => openAdd(todayCard()),
-  pick: (el) => pickPhoto(el.dataset.d),
+  pick: (el) => { closeSheet(); pickPhoto(el.dataset.d); },
   edit: () => { ED = { msg: '', swap: null, tray: null }; go('edit'); },
   doneEdit: () => go('today', {}, { reset: true }),
   cell: async (el) => { const i = +el.dataset.i, v = cur().v, date = el.closest('.grid').dataset.d, card = S.cards[date], id = card.slots[i];
