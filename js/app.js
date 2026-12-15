@@ -1,4 +1,4 @@
-import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, colourFor, inkOn, hsl, familyOf, toHex,
+import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, colourFor, camGradient, hsl, familyOf, toHex,
   db, uid, captureDate, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
 
 // ---------- state ----------
@@ -49,7 +49,8 @@ function render() {
   if (cleanup) { cleanup(); cleanup = null; }
   closeSheet();
   const day = colourFor(S.today);
-  root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
+  const [camA, camB] = camGradient(day.hex);
+  root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-a', camA); root.style.setProperty('--cam-b', camB);
   root.innerHTML = V[v](p || {});
   window.scrollTo(0, 0);
   if (AFTER[v]) cleanup = AFTER[v](p || {}) || null;
@@ -65,9 +66,34 @@ function sheet(html) {
   el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
   el.addEventListener('click', (e) => { if (e.target === el) closeSheet(); });
   document.body.appendChild(el);
+  swipeToClose(el, el.firstElementChild);
   el.querySelector('button, [tabindex]')?.focus({ preventScroll: true });
 }
 function closeSheet() { document.getElementById('veil')?.remove(); }
+// Every sheet follows the finger when pulled down; past 30% of its height, or on a quick flick, it closes. Otherwise it springs back.
+function swipeToClose(veil, sh) {
+  let y0 = null, dy = 0, vel = 0, lastY = 0, lastT = 0, dragging = false;
+  const start = (y) => { if (sh.scrollTop > 0) return; y0 = lastY = y; lastT = performance.now(); dy = vel = 0; dragging = false; };
+  const move = (y, e) => {
+    if (y0 == null) return;
+    dy = y - y0;
+    if (!dragging) { if (dy < -6) { y0 = null; return; } if (dy <= 6) return; dragging = true; sh.style.animation = 'none'; sh.style.transition = 'none'; }
+    if (e.cancelable) e.preventDefault();
+    const now = performance.now(); if (now > lastT) vel = (y - lastY) / (now - lastT); lastY = y; lastT = now;
+    sh.style.transform = `translateY(${Math.max(0, dy)}px)`;
+  };
+  const end = () => {
+    if (y0 == null) return; y0 = null; if (!dragging) return; dragging = false;
+    S.justDragged = true; setTimeout(() => (S.justDragged = false), 80);
+    const h = sh.offsetHeight; if (performance.now() - lastT > 90) vel = 0;      // a pause before letting go is not a flick
+    if (dy > h * 0.3 || vel > 0.6) { sh.style.transition = 'transform .2s ease-in'; sh.style.transform = `translateY(${h + 40}px)`; veil.style.transition = 'opacity .2s'; veil.style.opacity = '0'; setTimeout(() => veil.remove(), 210); }
+    else { sh.style.transition = 'transform .2s ease-out'; sh.style.transform = ''; }
+  };
+  sh.addEventListener('touchstart', (e) => start(e.touches[0].clientY), { passive: true });
+  sh.addEventListener('touchmove', (e) => move(e.touches[0].clientY, e), { passive: false });
+  sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end);
+  sh.addEventListener('mousedown', (e) => { start(e.clientY); const mm = (ev) => move(ev.clientY, ev), mu = () => { end(); removeEventListener('mousemove', mm); removeEventListener('mouseup', mu); }; addEventListener('mousemove', mm); addEventListener('mouseup', mu); });
+}
 let toastTimer;
 function toast(text, sub = '') {
   document.querySelector('.toast')?.remove(); clearTimeout(toastTimer);
@@ -90,6 +116,7 @@ function cardHTML(card, o = {}) {
       const tag = o.newIdx === i ? '<span class="tag">new</span>' : o.sel === i ? '<span class="tag">swap here</span>' : '';
       return `<button class="cell ${cls}" data-a="cell" data-i="${i}" aria-label="Photo in square ${i + 1}"><img class="ph" src="${photoURL(p)}" alt="" draggable="false">${tag}</button>`;
     }
+    if (o.plus && i === ne) return `<button class="cell next plus" data-a="add" data-d="${card.date}" aria-label="Add a photo to square ${i + 1}"><span class="plusin">${ico('plus')}${n === 0 ? 'first find' : ''}</span></button>`;
     const first = i === ne && n === 0 ? '<span class="first">first find</span>' : '';
     return `<${o.edit ? 'button' : 'div'} class="cell ${i === ne ? 'next' : ''}" ${o.edit ? `data-a="cell" data-i="${i}" aria-label="Empty square ${i + 1}"` : ''}>${first}</${o.edit ? 'button' : 'div'}>`;
   }).join('');
@@ -135,18 +162,64 @@ V.today = (p) => {
   ${S.online ? '' : `<div class="offline">${ico('info')}You're offline. Everything still works.</div>`}
   ${nearlyFull() ? `<div class="banner" role="status"><span>Nearly out of space.</span><button data-a="go" data-v="backup">Back up now</button></div>` : ''}
   ${dayRow(col, `<div class="left">${ico('clock')}<span id="left">${timeLeft()}</span></div>`)}
-  ${cardHTML(card, { newIdx: p.newIdx, headAct: 'edit', headLabel: 'Edit card' })}
+  ${cardHTML(card, { newIdx: p.newIdx, headAct: 'edit', headLabel: 'Edit card', plus: true })}
   ${gentle ? `<p class="gentle">${gentle}</p>` : ''}${card.tray.length ? `<button class="note small" style="width:306px;max-width:100%;margin:18px auto 0;display:block" data-a="edit">Tray · ${card.tray.length} ${card.tray.length === 1 ? 'photo' : 'photos'} · kept with this card</button>` : ''}
   <div class="grow" style="min-height:0"></div><div class="cta-fixed">${btn(label, full ? 'share' : 'add', '', `data-d="${card.date}"`)}</div></section>${island('today')}`;
 };
-AFTER.today = () => { const t = setInterval(() => { const el = document.getElementById('left'); if (el) el.textContent = timeLeft(); }, 20000); return () => clearInterval(t); };
+AFTER.today = () => { const t = setInterval(() => { const el = document.getElementById('left'); if (el) el.textContent = timeLeft(); }, 20000);
+  const off = enableReorder(root.querySelector('.grid'), { onDone: () => { cur().p = {}; render(); } });
+  return () => { clearInterval(t); off(); }; };
+
+// Long-press a photo (about 0.4 s) to lift it, drag to reorder, release to drop. Only filled squares take part:
+// empty squares, including the "+" square, keep their places. The new order is saved on the card straight away.
+function enableReorder(grid, { canStart = () => true, onDone } = {}) {
+  let timer = null, from0 = null, d = null;
+  const clear = () => { clearTimeout(timer); timer = null; };
+  const place = () => {                                   // slide the other photos to where they would land
+    const order = d.items.filter((it) => it !== d.me); order.splice(d.to, 0, d.me);
+    order.forEach((it, k) => { if (it !== d.me) it.el.style.transform = `translate(${d.rects[k].left - it.rect.left}px, ${d.rects[k].top - it.rect.top}px)`; });
+  };
+  const follow = (x, y) => {
+    d.me.el.style.transform = `translate(${x - d.x}px, ${y - d.y}px) scale(1.05)`;
+    let best = d.to, near = Infinity;
+    d.rects.forEach((r, k) => { const dist = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)); if (dist < near) { near = dist; best = k; } });
+    if (near < d.rects[0].width * 0.8 && best !== d.to) { d.to = best; place(); }
+  };
+  const begin = (cell, x, y) => {
+    const items = [...grid.querySelectorAll('.cell[data-i]')].filter((el) => el.querySelector('img.ph')).map((el) => ({ el, i: +el.dataset.i, rect: el.getBoundingClientRect() }));
+    const me = items.find((it) => it.el === cell); if (!me) return;
+    d = { items, me, rects: items.map((it) => it.rect), from: items.indexOf(me), to: items.indexOf(me), x, y };
+    grid.classList.add('reordering'); cell.classList.add('held'); navigator.vibrate?.(10); follow(x, y);
+  };
+  const end = async (commit) => {
+    clear(); if (!d) return;
+    const { items, me, rects, from } = d, to = commit ? d.to : from; d = null;
+    S.justDragged = true; setTimeout(() => (S.justDragged = false), 80);
+    me.el.style.transition = 'transform .15s ease-out'; me.el.style.transform = `translate(${rects[to].left - me.rect.left}px, ${rects[to].top - me.rect.top}px)`;
+    if (to !== from) {
+      navigator.vibrate?.(10);
+      const card = S.cards[grid.dataset.d], pos = items.map((it) => it.i), ids = pos.map((i) => card.slots[i]);
+      ids.splice(to, 0, ids.splice(from, 1)[0]); pos.forEach((i, k) => (card.slots[i] = ids[k])); await saveCard(card);
+    }
+    setTimeout(() => onDone?.(to !== from), 160);
+  };
+  const down = (e) => { if (e.button > 0 || d) return; const cell = e.target.closest('.cell[data-i]'); if (!cell || !cell.querySelector('img.ph') || !canStart()) return;
+    from0 = { x: e.clientX, y: e.clientY }; clear(); timer = setTimeout(() => { timer = null; begin(cell, from0.x, from0.y); }, 400); };
+  const move = (e) => { if (d) { e.preventDefault(); follow(e.clientX, e.clientY); } else if (timer && Math.hypot(e.clientX - from0.x, e.clientY - from0.y) > 10) clear(); };   // a scroll or swipe cancels the long-press
+  const up = () => (d ? end(true) : clear()), cancel = () => (d ? end(false) : clear());
+  const hold = (e) => { if (d) e.preventDefault(); };     // once a photo is held, the page must not scroll
+  const menu = (e) => e.preventDefault();
+  grid.addEventListener('pointerdown', down); grid.addEventListener('touchmove', hold, { passive: false }); grid.addEventListener('contextmenu', menu);
+  addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', up); addEventListener('pointercancel', cancel);
+  return () => { clear(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel); };
+}
 
 function addSheet(card) {
   if (needsInstall()) return sheet(`<h2>One thing before your first photo</h2><p>Safari can clear photos kept by websites. Add Colour Hunt to your Home Screen and your cards stay on this phone.</p><div class="note"><b style="color:var(--ink);font-weight:500">Share</b>, then <b style="color:var(--ink);font-weight:500">Add to Home Screen</b>, then <b style="color:var(--ink);font-weight:500">Add</b>. After that, open Colour Hunt from its icon.</div>${btn('Show me how', 'go', '', 'data-v="iphone" data-about="1"')}${btn('Not now', 'closeSheet', 'quiet')}`);
   const i = nextEmpty(card);
   if (i < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card');
   if (locked(card)) return sheet(`<h2 class="sm">Add a late photo</h2><p>This card is from ${fmt(card.date)}. Choose a photo you took that day and it will fill the next empty square.</p><div class="rows">${rowBtn('gallery', 'Choose from camera roll', `Find a photo from ${fmt(card.date)}`, 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
-  sheet(`<h2>Add a photo</h2><div class="rows">${rowBtn('camera', 'Take a photo', `Goes straight into square ${i + 1}`, 'camera')}${rowBtn('gallery', 'Choose from camera roll', 'Photos taken today', 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
+  sheet(`<h2>Add a photo</h2><div class="rows">${rowBtn('camera', 'Take photo', `Goes straight into square ${i + 1}`, 'camera')}${rowBtn('gallery', 'Choose from camera roll', 'Photos taken today', 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
 }
 async function addPhoto(card, blob, takenAt, source) {
   const id = uid(), i = nextEmpty(card), photo = { id, date: card.date, blob, takenAt, source };
@@ -172,13 +245,14 @@ async function startCam() {
     const v = document.getElementById('vid'); if (!v) return stopCam();
     v.srcObject = stream; v.classList.toggle('mirror', facing === 'user'); await v.play().catch(() => {});
     document.getElementById('ready')?.removeAttribute('hidden');
-  } catch { go('camError', {}, { replace: true }); }
+  } catch (e) { go('camError', { reason: e?.name }, { replace: true }); }
 }
 function stopCam() { stream?.getTracks().forEach((t) => t.stop()); stream = null; }
 AFTER.camera = () => { startCam(); return stopCam; };
-V.camError = () => `<section class="screen dark" style="padding:0 24px 32px"><div class="cam-top" style="padding-left:0"><button class="round" data-a="back" aria-label="Close camera">${ico('close')}</button></div>
-  <h1 class="h-xl">Colour Hunt can't use the camera yet</h1><p style="margin-top:20px;color:#d5d7e0">Allow camera access for Colour Hunt in your phone's settings. Until then, you can add photos from your camera roll.</p><div class="grow"></div>
-  ${btn('Choose from camera roll', 'pick', 'ondark', `data-d="${S.today}"`)}${btn('Close', 'back', 'quiet', 'style="color:#fff"')}</section>`;
+V.camError = (p) => { const none = p.reason === 'NotFoundError' || p.reason === 'OverconstrainedError';
+  return `<section class="screen dark" style="padding:0 24px 32px"><div class="cam-top" style="padding-left:0"><button class="round" data-a="back" aria-label="Close camera">${ico('close')}</button></div>
+  <h1 class="h-xl">${none ? "This device doesn't seem to have a camera" : "Colour Hunt can't use the camera yet"}</h1><p style="margin-top:20px;color:#d5d7e0">${none ? 'You can still add photos from your camera roll.' : "Camera access is turned off. To turn it on, open your phone's Settings, find Colour Hunt (or your browser), and allow Camera. Until then, you can add photos from your camera roll."}</p><div class="grow"></div>
+  ${btn('Choose from camera roll', 'pick', 'ondark', `data-d="${S.today}"`)}${btn('Close', 'back', 'quiet', 'style="color:#fff"')}</section>`; };
 V.review = (p) => { const card = todayCard(); return `<section class="screen" style="padding-bottom:77px"><div class="orb pastel"></div><h1 class="h-xl" style="margin-top:42px">Review</h1><p class="lead small" style="margin-top:38px">Review · Square ${nextEmpty(card) + 1} of ${card.size} · ${clock(p.at)}</p>
   <div class="bigphoto" style="margin-top:52px"><img src="${p.url}" alt="The photo you just took"></div><div class="grow"></div><div class="stack" style="gap:13px">${btn('Add to card', 'keep')}${btn('Retake', 'back', 'second')}</div></section>`; };
 
@@ -215,19 +289,8 @@ V.edit = () => { const card = todayCard();
   return `<section class="screen" style="padding-bottom:13px"><div class="orb ambient"></div>${bar('Edit card', '<button class="done" data-a="doneEdit">Done</button>', 'doneEdit')}<p class="status" role="status">${msg}</p>
   ${cardHTML(card, { edit: true, sel: ED.swap ?? undefined, showNext: true })}<p class="label">Size</p><div class="seg" role="group" aria-label="Card size">${[9, 12, 15].map((n) => `<button data-a="sizeSheet" data-n="${n}" aria-pressed="${n === card.size}">${ico('check')}${n}</button>`).join('')}</div>
   ${trayBox}<div class="grow" style="min-height:0"></div>${btn(`Tray · ${card.tray.length}`, 'traySheet', 'second', 'style="margin-top:14px"')}</section>`; };
-AFTER.edit = () => {                     // hold and drag to reorder
-  const grid = root.querySelector('.grid'); let timer, drag = null;
-  const stop = () => { clearTimeout(timer); if (drag) { drag.lift.remove(); drag.cell.classList.remove('ghost'); } drag = null; };
-  const down = (e) => { const cell = e.target.closest('.cell'); if (!cell || !cell.querySelector('img') || ED.swap != null || ED.tray) return;
-    const { clientX: x, clientY: y } = e;
-    timer = setTimeout(() => { const lift = document.createElement('div'); lift.className = 'lift'; lift.innerHTML = `<img src="${cell.querySelector('img').src}" alt="">`; lift.style.left = x + 'px'; lift.style.top = y + 'px'; document.body.appendChild(lift); cell.classList.add('ghost'); drag = { cell, lift, from: +cell.dataset.i }; navigator.vibrate?.(8); }, 280); };
-  const move = (e) => { if (!drag) return clearTimeout(timer); e.preventDefault(); drag.lift.style.left = e.clientX + 'px'; drag.lift.style.top = e.clientY + 'px'; };
-  const up = async (e) => { if (!drag) return stop(); const to = document.elementFromPoint(e.clientX, e.clientY)?.closest('.grid .cell'); const { from } = drag; stop(); ED.justDragged = true; setTimeout(() => (ED.justDragged = false), 60);
-    if (to && +to.dataset.i !== from) { const card = todayCard(); card.slots.splice(+to.dataset.i, 0, card.slots.splice(from, 1)[0]); await saveCard(card); ED.msg = 'Photo reordered.'; render(); } };
-  grid.addEventListener('pointerdown', down); addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', up); addEventListener('pointercancel', stop);
-  grid.style.touchAction = 'none'; grid.addEventListener('contextmenu', (e) => e.preventDefault());
-  return () => { stop(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', stop); };
-};
+AFTER.edit = () => enableReorder(root.querySelector('.grid'), { canStart: () => ED.swap == null && !ED.tray, onDone: (changed) => { if (changed) ED.msg = 'Photo reordered.'; render(); } });
+
 function sizeSheet(n) { const card = todayCard(), f = filled(card), extra = f - n;
   sheet(`<h2 class="sm">Card size</h2>${tiles(n, 'sizeSheet')}<div class="note">${extra > 0 ? `${extra} ${extra === 1 ? 'photo' : 'photos'} will move to the tray. They stay with this card. Nothing is deleted.` : `All ${f} photos stay on your card. You can change the size again whenever you like.`}</div>${btn(`Make it ${n}`, 'applySize', '', `data-n="${n}"`)}${btn('Cancel', 'closeSheet', 'quiet')}`); }
 async function applySize(n) { const card = todayCard();
@@ -387,7 +450,7 @@ const A = {
   doneEdit: () => go('today', {}, { reset: true }),
   cell: async (el) => { const i = +el.dataset.i, v = cur().v, date = el.closest('.grid').dataset.d, card = S.cards[date], id = card.slots[i];
     if (v !== 'edit') return id && go('photo', { id });
-    if (ED.justDragged) return;
+
     if (ED.tray) return trayPlace(ED.tray, i);
     if (ED.swap != null) { if (ED.swap !== i) { [card.slots[i], card.slots[ED.swap]] = [card.slots[ED.swap], card.slots[i]]; await saveCard(card); ED.msg = 'Photos swapped.'; } ED.swap = null; return render(); }
     if (!id) return;
@@ -419,7 +482,7 @@ const A = {
   defaultSet: async (el) => { S.settings.defaultSize = +el.dataset.n; await saveSettings(); render(); },
   setupSheet, makeBackup, pickBackup, doRestore,
 };
-document.addEventListener('click', (e) => { const el = e.target.closest('[data-a]'); if (!el || el.disabled || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el, e); });
+document.addEventListener('click', (e) => { if (S.justDragged) return; const el = e.target.closest('[data-a]'); if (!el || el.disabled || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el, e); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
 // ---------- boot ----------
