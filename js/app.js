@@ -12,7 +12,7 @@ const needsInstall = () => isIOS && !standalone;       // rule: on iPhone, no ph
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
-const SIZES = { 'nav-home': 24, 'nav-cards': 24, 'nav-library': 24, 'nav-account': 24, 'nav-camera': 24, close: 24, flip: 24, export: 24, restore: 24, dropper: 21, info: 16 };
+const SIZES = { 'nav-home': 24, 'nav-cards': 24, 'nav-library': 24, 'nav-account': 24, 'nav-camera': 24, close: 24, flip: 24, trash: 24, export: 24, restore: 24, dropper: 21, info: 16 };
 const ico = (n, cls = '') => `<i class="ic ${cls}" aria-hidden="true" style="-webkit-mask-image:url(assets/icons/${n}.svg);mask-image:url(assets/icons/${n}.svg);width:${SIZES[n] || 22}px;height:${SIZES[n] || 22}px"></i>`;
 const backBtn = (a = 'back') => `<button class="back" data-a="${a}" aria-label="Back"><img src="assets/icons/back.svg" width="44" height="44" alt=""></button>`;
 const bar = (title, right = '', a = 'back') => `<header class="bar">${backBtn(a)}<h1>${esc(title)}</h1>${right || '<span></span>'}</header>`;
@@ -50,7 +50,7 @@ let cleanup = null;
 function render() {
   const { v, p } = S.stack[S.stack.length - 1];
   if (cleanup) { cleanup(); cleanup = null; }
-  closeSheet();
+  closeSheet(); closePopover(true);
   const day = colourFor(S.today);
   root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
   root.innerHTML = V[v](p || {});
@@ -96,18 +96,36 @@ function swipeToClose(veil, sh) {
   sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end);
   sh.addEventListener('mousedown', (e) => { start(e.clientY); const mm = (ev) => move(ev.clientY, ev), mu = () => { end(); removeEventListener('mousemove', mm); removeEventListener('mouseup', mu); }; addEventListener('mousemove', mm); addEventListener('mouseup', mu); });
 }
-let toastTimer;
-function toast(text, sub = '') {
-  document.querySelector('.toast')?.remove(); clearTimeout(toastTimer);
+let toastTimer, toastRun = null;
+function toast(text, sub = '', { action = '', run = null, ms = 3200 } = {}) {
+  document.querySelector('.toast')?.remove(); clearTimeout(toastTimer); toastRun = run;
   const el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status');
-  el.innerHTML = `<img src="assets/icons/check-circle.svg" width="19" height="19" alt=""><span>${esc(text)}${sub ? ` <span>· ${esc(sub)}</span>` : ''}</span>`;
-  document.body.appendChild(el); toastTimer = setTimeout(() => el.remove(), 3200);
+  el.innerHTML = `<img src="assets/icons/check-circle.svg" width="19" height="19" alt=""><span>${esc(text)}${sub ? ` <span>· ${esc(sub)}</span>` : ''}${action ? ` <span>·</span> <button class="act" data-a="toastAct">${esc(action)}</button>` : ''}</span>`;
+  document.body.appendChild(el); toastTimer = setTimeout(() => { el.remove(); toastRun = null; }, ms);
+}
+
+// ---------- add-photo popover: frosted glass, anchored to whatever opened it ----------
+function closePopover(now = false) {
+  const el = document.getElementById('pop'); if (!el) return;
+  if (now) return el.remove();
+  el.removeAttribute('id'); el.classList.add('out'); setTimeout(() => el.remove(), 150);
+}
+function addPopover(card, anchor) {
+  closePopover(true);
+  const a = anchor.getBoundingClientRect(), W = Math.min(304, innerWidth - 24), H = 113, gap = 12;
+  const fitsBelow = a.bottom + gap + H <= innerHeight - 8, fitsAbove = a.top - gap - H >= 8;
+  const below = anchor.classList.contains('plus') ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;   // "+" opens downwards, the buttons at the bottom open upwards; either flips if there is no room
+  const left = Math.min(innerWidth - W - 12, Math.max(12, a.left + a.width / 2 - W / 2)), ax = Math.min(W - 26, Math.max(26, a.left + a.width / 2 - left));
+  const wrap = document.createElement('div'); wrap.id = 'pop'; wrap.className = 'popwrap';
+  wrap.innerHTML = `<div class="pop ${below ? 'below' : 'above'}" role="menu" aria-label="Add a photo" style="left:${left}px;top:${below ? a.bottom + gap : a.top - gap - H}px;width:${W}px;--ax:${ax}px"><i class="arrow"></i><button role="menuitem" data-a="popCamera">${ico('camera')}Take Photo</button><button role="menuitem" data-a="popPick" data-d="${card.date}">${ico('photos')}Add Photo from Camera Roll</button></div>`;
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) closePopover(); });
+  document.body.appendChild(wrap); wrap.querySelector('button').focus({ preventScroll: true });
 }
 
 // ---------- shared pieces ----------
 function island(active) {
   const tab = (id, label, icon) => `<button class="tab" data-a="tab" data-v="${id}" ${active === id ? 'aria-current="page"' : ''}>${ico(icon)}${label}</button>`;
-  return `<nav class="island" aria-label="Main">${tab('today', 'Home', 'nav-home')}${tab('cards', 'Cards', 'nav-cards')}<button class="cam" data-a="camera" aria-label="Take a photo">${ico('nav-camera')}</button>${tab('library', 'Library', 'nav-library')}${tab('settings', 'Account', 'nav-account')}</nav>`;
+  return `<nav class="island" aria-label="Main">${tab('today', 'Home', 'nav-home')}${tab('cards', 'Cards', 'nav-cards')}<button class="cam" data-a="camera" aria-label="Add a photo">${ico('nav-camera')}</button>${tab('library', 'Library', 'nav-library')}${tab('settings', 'Account', 'nav-account')}</nav>`;
 }
 function cardHTML(card, o = {}) {
   const col = colourOf(card), n = filled(card), ne = locked(card) && !o.showNext ? -1 : nextEmpty(card);
@@ -168,13 +186,13 @@ V.today = (p) => {
   <div class="grow" style="min-height:0"></div><div class="cta-fixed">${btn(label, full ? 'share' : 'add', '', `data-d="${card.date}"`)}</div></section>${island('today')}`;
 };
 AFTER.today = () => {
-  const off = enableReorder(root.querySelector('.grid'), { onDone: () => { cur().p = {}; render(); } });
+  const off = enableReorder(root.querySelector('.grid'), { trash: true, onDone: () => { cur().p = {}; render(); } });
   return off; };
 
 // Long-press a photo (about 0.4 s) to lift it, drag to reorder, release to drop. Only filled squares take part:
 // empty squares, including the "+" square, keep their places. The new order is saved on the card straight away.
-function enableReorder(grid, { canStart = () => true, onDone } = {}) {
-  let timer = null, from0 = null, d = null;
+function enableReorder(grid, { canStart = () => true, onDone, trash = false } = {}) {
+  let timer = null, from0 = null, d = null, bin = null;
   const clear = () => { clearTimeout(timer); timer = null; };
   const place = () => {                                   // slide the other photos to where they would land
     const order = d.items.filter((it) => it !== d.me); order.splice(d.to, 0, d.me);
@@ -182,6 +200,11 @@ function enableReorder(grid, { canStart = () => true, onDone } = {}) {
   };
   const follow = (x, y) => {
     d.me.el.style.transform = `translate(${x - d.x}px, ${y - d.y}px) scale(1.05)`;
+    if (bin) {                                            // over the trash can: it grows and turns red; reordering is paused
+      const r = bin.getBoundingClientRect(), hot = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)) < 52;
+      if (hot !== d.hot) { d.hot = hot; bin.classList.toggle('hot', hot); if (hot) { navigator.vibrate?.(8); d.to = d.from; place(); } }
+      if (hot) return;
+    }
     let best = d.to, near = Infinity;
     d.rects.forEach((r, k) => { const dist = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)); if (dist < near) { near = dist; best = k; } });
     if (near < d.rects[0].width * 0.8 && best !== d.to) { d.to = best; place(); }
@@ -189,13 +212,23 @@ function enableReorder(grid, { canStart = () => true, onDone } = {}) {
   const begin = (cell, x, y) => {
     const items = [...grid.querySelectorAll('.cell[data-i]')].filter((el) => el.querySelector('img.ph')).map((el) => ({ el, i: +el.dataset.i, rect: el.getBoundingClientRect() }));
     const me = items.find((it) => it.el === cell); if (!me) return;
-    d = { items, me, rects: items.map((it) => it.rect), from: items.indexOf(me), to: items.indexOf(me), x, y };
+    d = { items, me, rects: items.map((it) => it.rect), from: items.indexOf(me), to: items.indexOf(me), x, y, hot: false };
+    if (trash) { bin = document.createElement('div'); bin.className = 'bin'; bin.setAttribute('aria-hidden', 'true'); bin.innerHTML = ico('trash'); document.body.appendChild(bin); bin.getBoundingClientRect(); bin.classList.add('in'); }
     grid.classList.add('reordering'); cell.classList.add('held'); navigator.vibrate?.(10); follow(x, y);
   };
   const end = async (commit) => {
     clear(); if (!d) return;
-    const { items, me, rects, from } = d, to = commit ? d.to : from; d = null;
+    const { items, me, rects, from } = d, to = commit ? d.to : from, drop = commit && d.hot, can = bin; d = null; bin = null;
     S.justDragged = true; setTimeout(() => (S.justDragged = false), 80);
+    const hideBin = () => { if (can) { can.classList.remove('in', 'hot'); setTimeout(() => can.remove(), 220); } };
+    if (drop) {                                           // released over the trash can: the photo shrinks into it and is deleted
+      const r = can.getBoundingClientRect();
+      me.el.style.transition = 'transform .18s ease-in, opacity .18s ease-in'; me.el.style.opacity = '0';
+      me.el.style.transform = `translate(${r.left + r.width / 2 - me.rect.left - me.rect.width / 2}px, ${r.top + r.height / 2 - me.rect.top - me.rect.height / 2}px) scale(0.1)`;
+      navigator.vibrate?.(10); await deleteFromCard(S.cards[grid.dataset.d], me.i);
+      setTimeout(() => { hideBin(); onDone?.(true); }, 190); return;
+    }
+    hideBin();
     me.el.style.transition = 'transform .15s ease-out'; me.el.style.transform = `translate(${rects[to].left - me.rect.left}px, ${rects[to].top - me.rect.top}px)`;
     if (to !== from) {
       navigator.vibrate?.(10);
@@ -212,15 +245,31 @@ function enableReorder(grid, { canStart = () => true, onDone } = {}) {
   const menu = (e) => e.preventDefault();
   grid.addEventListener('pointerdown', down); grid.addEventListener('touchmove', hold, { passive: false }); grid.addEventListener('contextmenu', menu);
   addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', up); addEventListener('pointercancel', cancel);
-  return () => { clear(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel); };
+  return () => { clear(); bin?.remove(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel); };
+}
+// Delete a photo from a card (from the app only; the camera roll is never touched). The remaining photos close up in order.
+// Undo, offered for a few seconds, puts the photo back in its original square.
+async function deleteFromCard(card, i) {
+  const id = card.slots[i], photo = S.photos[id], before = card.slots.slice();
+  card.slots = card.slots.filter((x) => x && x !== id); while (card.slots.length < card.size) card.slots.push(null);
+  const after = card.slots.join();
+  await saveCard(card); await db.del('photos', id); delete S.photos[id]; dropURL(id); refreshStorage();
+  toast('Photo deleted', '', { action: 'Undo', ms: 4000, run: async () => {
+    await db.put('photos', id, photo); S.photos[id] = photo;
+    if (card.slots.join() === after) card.slots = before;         // nothing changed since: exactly as it was
+    else { const ids = card.slots.filter(Boolean); ids.splice(Math.min(before.slice(0, i).filter(Boolean).length, ids.length), 0, id); if (ids.length > card.size) card.tray.push(ids.pop()); card.slots = ids.concat(Array(card.size - ids.length).fill(null)); }
+    await saveCard(card); refreshStorage();
+    if (cur().v === 'today') { cur().p = {}; render(); }
+    toast('Photo restored.');
+  } });
 }
 
-function addSheet(card) {
+function openAdd(card, anchor) {
   if (needsInstall()) return sheet(`<h2>One thing before your first photo</h2><p>Safari can clear photos kept by websites. Add Colour Hunt to your Home Screen and your cards stay on this phone.</p><div class="note"><b style="color:var(--ink);font-weight:500">Share</b>, then <b style="color:var(--ink);font-weight:500">Add to Home Screen</b>, then <b style="color:var(--ink);font-weight:500">Add</b>. After that, open Colour Hunt from its icon.</div>${btn('Show me how', 'go', '', 'data-v="iphone" data-about="1"')}${btn('Not now', 'closeSheet', 'quiet')}`);
   const i = nextEmpty(card);
   if (i < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card');
   if (locked(card)) return sheet(`<h2 class="sm">Add a late photo</h2><p>This card is from ${fmt(card.date)}. Choose a photo you took that day and it will fill the next empty square.</p><div class="rows">${rowBtn('gallery', 'Choose from camera roll', `Find a photo from ${fmt(card.date)}`, 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
-  sheet(`<h2>Add a photo</h2><div class="rows">${rowBtn('camera', 'Take photo', `Goes straight into square ${i + 1}`, 'camera')}${rowBtn('gallery', 'Choose from camera roll', 'Photos taken today', 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
+  addPopover(card, anchor);
 }
 async function addPhoto(card, blob, takenAt, source) {
   const id = uid(), i = nextEmpty(card), photo = { id, date: card.date, blob, takenAt, source };
@@ -483,8 +532,11 @@ const A = {
   startHunting: async (el) => { S.settings.onboarded = true; S.settings.defaultSize = +el.dataset.n; S.settings.lastDay = S.today; await saveSettings(); const c = await ensureToday(); if (!filled(c) && c.size !== S.settings.defaultSize) { c.size = S.settings.defaultSize; c.slots = Array(c.size).fill(null); await saveCard(c); } go('today', {}, { reset: true }); },
   startDay: () => go('today', {}, { reset: true }),
   seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: prevDay(S.today) }); },
-  add: (el) => addSheet(S.cards[el.dataset.d] || todayCard()),
-  camera: () => { const c = todayCard(); if (needsInstall()) return addSheet(c); if (nextEmpty(c) < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card'); go('camera'); },
+  add: (el) => openAdd(S.cards[el.dataset.d] || todayCard(), el),
+  camera: (el) => openAdd(todayCard(), el),
+  popCamera: () => { closePopover(); go('camera'); },
+  popPick: (el) => { closePopover(); pickPhoto(el.dataset.d); },
+  toastAct: () => { const run = toastRun; toastRun = null; clearTimeout(toastTimer); document.querySelector('.toast')?.remove(); run?.(); },
   flip: (el) => { flipTurns += 180; el.firstElementChild.style.transform = `rotate(${flipTurns}deg)`; facing = facing === 'user' ? 'environment' : 'user'; startCam(); },
   zoomTo: (el) => zoomTo(+el.dataset.z),
   shoot: async () => { const v = document.getElementById('vid'); if (!v?.videoWidth) return; const blob = await toSquare(v, { mirror: facing === 'user', zoom: ZM && !ZM.hw ? ZM.v : 1 }); S.shot = blob; go('review', { url: URL.createObjectURL(blob), at: Date.now() }); },
@@ -526,7 +578,7 @@ const A = {
   setupSheet, makeBackup, pickBackup, doRestore,
 };
 document.addEventListener('click', (e) => { if (S.justDragged) return; const el = e.target.closest('[data-a]'); if (!el || el.disabled || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el, e); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeSheet(); closePopover(); } });
 
 // ---------- boot ----------
 addEventListener('online', () => { S.online = true; if (cur()?.v === 'today') render(); });
