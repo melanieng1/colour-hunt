@@ -98,13 +98,19 @@ export const uid = () => Date.now().toString(36) + Math.random().toString(36).sl
 // ---------- capture date (EXIF DateTimeOriginal) ----------
 export async function captureDate(file) {
   try {
-    const v = new DataView(await file.slice(0, 512 * 1024).arrayBuffer());
-    if (v.getUint16(0) !== 0xffd8) return null;
-    for (let o = 2; o + 4 < v.byteLength;) {
-      const mk = v.getUint16(o), len = v.getUint16(o + 2);
-      if ((mk & 0xff00) !== 0xff00) break;
-      if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966) return tiffDate(v, o + 10);
-      o += 2 + len;
+    const v = new DataView(await file.slice(0, 1024 * 1024).arrayBuffer());
+    if (v.getUint16(0) === 0xffd8) {                     // JPEG: walk the segments to the Exif block
+      for (let o = 2; o + 4 < v.byteLength;) {
+        const mk = v.getUint16(o), len = v.getUint16(o + 2);
+        if ((mk & 0xff00) !== 0xff00) break;
+        if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966) return tiffDate(v, o + 10);
+        o += 2 + len;
+      }
+      return null;
+    }
+    // HEIC and other containers: find the Exif block by its signature ("Exif\0\0" followed by a TIFF header)
+    for (let o = 0; o + 14 < v.byteLength; o++) {
+      if (v.getUint32(o) === 0x45786966 && v.getUint16(o + 4) === 0) { const bo = v.getUint16(o + 6); if (bo === 0x4949 || bo === 0x4d4d) { const d = tiffDate(v, o + 6); if (d) return d; } }
     }
   } catch { /* unreadable: treated as no date */ }
   return null;
@@ -121,19 +127,15 @@ function tiffDate(v, t) {
 }
 
 // ---------- images ----------
-export async function toSquare(source, { size = 1080, mirror = false, zoom = 1 } = {}) {
-  let img = source, w, h;
-  if (source instanceof HTMLVideoElement) { w = source.videoWidth; h = source.videoHeight; }
-  else {
-    try { img = await createImageBitmap(source, { imageOrientation: 'from-image' }); }
-    catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(source); }); }
-    w = img.width; h = img.height;
-  }
+// Centre-crop a picked photo to a square JPEG. The phone's EXIF orientation is applied, so photos are never saved sideways.
+export async function toSquare(file, size = 1080) {
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }); }
+  const w = img.width, h = img.height;
   if (!w || !h) throw new Error('unreadable');
-  const s = Math.min(w, h) / Math.max(1, zoom), c = document.createElement('canvas'); c.width = c.height = size;   // digital zoom crops the centre
-  const g = c.getContext('2d');
-  if (mirror) { g.translate(size, 0); g.scale(-1, 1); }
-  g.drawImage(img, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size);
+  const s = Math.min(w, h), c = document.createElement('canvas'); c.width = c.height = size;
+  c.getContext('2d').drawImage(img, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size);
   return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.86));
 }
 const urls = new Map();

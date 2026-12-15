@@ -12,7 +12,7 @@ const needsInstall = () => isIOS && !standalone;       // rule: on iPhone, no ph
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
-const SIZES = { 'nav-home': 24, 'nav-cards': 24, 'nav-library': 24, 'nav-account': 24, 'nav-camera': 24, close: 24, flip: 24, trash: 24, export: 24, restore: 24, dropper: 21, info: 16 };
+const SIZES = { 'nav-home': 24, 'nav-cards': 24, 'nav-library': 24, 'nav-account': 24, 'nav-camera': 24, close: 24, trash: 24, export: 24, restore: 24, dropper: 21, info: 16 };
 const ico = (n, cls = '') => `<i class="ic ${cls}" aria-hidden="true" style="-webkit-mask-image:url(assets/icons/${n}.svg);mask-image:url(assets/icons/${n}.svg);width:${SIZES[n] || 22}px;height:${SIZES[n] || 22}px"></i>`;
 const backBtn = (a = 'back') => `<button class="back" data-a="${a}" aria-label="Back"><img src="assets/icons/back.svg" width="44" height="44" alt=""></button>`;
 const bar = (title, right = '', a = 'back') => `<header class="bar">${backBtn(a)}<h1>${esc(title)}</h1>${right || '<span></span>'}</header>`;
@@ -50,7 +50,7 @@ let cleanup = null;
 function render() {
   const { v, p } = S.stack[S.stack.length - 1];
   if (cleanup) { cleanup(); cleanup = null; }
-  closeSheet(); closePopover(true);
+  closeSheet();
   const day = colourFor(S.today);
   root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
   root.innerHTML = V[v](p || {});
@@ -104,28 +104,10 @@ function toast(text, sub = '', { action = '', run = null, ms = 3200 } = {}) {
   document.body.appendChild(el); toastTimer = setTimeout(() => { el.remove(); toastRun = null; }, ms);
 }
 
-// ---------- add-photo popover: frosted glass, anchored to whatever opened it ----------
-function closePopover(now = false) {
-  const el = document.getElementById('pop'); if (!el) return;
-  if (now) return el.remove();
-  el.removeAttribute('id'); el.classList.add('out'); setTimeout(() => el.remove(), 150);
-}
-function addPopover(card, anchor) {
-  closePopover(true);
-  const a = anchor.getBoundingClientRect(), W = Math.min(304, innerWidth - 24), H = 113, gap = 12;
-  const fitsBelow = a.bottom + gap + H <= innerHeight - 8, fitsAbove = a.top - gap - H >= 8;
-  const below = anchor.classList.contains('plus') ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;   // "+" opens downwards, the buttons at the bottom open upwards; either flips if there is no room
-  const left = Math.min(innerWidth - W - 12, Math.max(12, a.left + a.width / 2 - W / 2)), ax = Math.min(W - 26, Math.max(26, a.left + a.width / 2 - left));
-  const wrap = document.createElement('div'); wrap.id = 'pop'; wrap.className = 'popwrap';
-  wrap.innerHTML = `<div class="pop ${below ? 'below' : 'above'}" role="menu" aria-label="Add a photo" style="left:${left}px;top:${below ? a.bottom + gap : a.top - gap - H}px;width:${W}px;--ax:${ax}px"><i class="arrow"></i><button role="menuitem" data-a="popCamera">${ico('camera')}Take Photo</button><button role="menuitem" data-a="popPick" data-d="${card.date}">${ico('photos')}Add Photo from Camera Roll</button></div>`;
-  wrap.addEventListener('click', (e) => { if (e.target === wrap) closePopover(); });
-  document.body.appendChild(wrap); wrap.querySelector('button').focus({ preventScroll: true });
-}
-
 // ---------- shared pieces ----------
 function island(active) {
   const tab = (id, label, icon) => `<button class="tab" data-a="tab" data-v="${id}" ${active === id ? 'aria-current="page"' : ''}>${ico(icon)}${label}</button>`;
-  return `<nav class="island" aria-label="Main">${tab('today', 'Home', 'nav-home')}${tab('cards', 'Cards', 'nav-cards')}<button class="cam" data-a="camera" aria-label="Add a photo">${ico('nav-camera')}</button>${tab('library', 'Library', 'nav-library')}${tab('settings', 'Account', 'nav-account')}</nav>`;
+  return `<nav class="island" aria-label="Main">${tab('today', 'Home', 'nav-home')}${tab('cards', 'Cards', 'nav-cards')}<button class="cam" data-a="camera" aria-label="Take a photo">${ico('nav-camera')}</button>${tab('library', 'Library', 'nav-library')}${tab('settings', 'Account', 'nav-account')}</nav>`;
 }
 function cardHTML(card, o = {}) {
   const col = colourOf(card), n = filled(card), ne = locked(card) && !o.showNext ? -1 : nextEmpty(card);
@@ -264,12 +246,12 @@ async function deleteFromCard(card, i) {
   } });
 }
 
-function openAdd(card, anchor) {
+function openAdd(card, camera = false) {
   if (needsInstall()) return sheet(`<h2>One thing before your first photo</h2><p>Safari can clear photos kept by websites. Add Colour Hunt to your Home Screen and your cards stay on this phone.</p><div class="note"><b style="color:var(--ink);font-weight:500">Share</b>, then <b style="color:var(--ink);font-weight:500">Add to Home Screen</b>, then <b style="color:var(--ink);font-weight:500">Add</b>. After that, open Colour Hunt from its icon.</div>${btn('Show me how', 'go', '', 'data-v="iphone" data-about="1"')}${btn('Not now', 'closeSheet', 'quiet')}`);
   const i = nextEmpty(card);
   if (i < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card');
   if (locked(card)) return sheet(`<h2 class="sm">Add a late photo</h2><p>This card is from ${fmt(card.date)}. Choose a photo you took that day and it will fill the next empty square.</p><div class="rows">${rowBtn('gallery', 'Choose from camera roll', `Find a photo from ${fmt(card.date)}`, 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
-  addPopover(card, anchor);
+  pickPhoto(card.date, camera);
 }
 async function addPhoto(card, blob, takenAt, source) {
   const id = uid(), i = nextEmpty(card), photo = { id, date: card.date, blob, takenAt, source };
@@ -282,83 +264,25 @@ function saveFailed(blob) {
   sheet(`${u ? `<img class="thumb" src="${u}" alt="">` : ''}<h2>That photo didn't save</h2><p>This phone is out of space for Colour Hunt. Your card and every earlier photo are safe.</p><div class="note">Export a backup, free some space, then add it again.</div>${btn('Export backup', 'go', '', 'data-v="backup"')}${btn('Close', 'closeSheet', 'quiet')}`);
 }
 
-// ---------- 3 · camera ----------
-V.camera = () => { const card = todayCard(), col = colourOf(card), i = nextEmpty(card);
-  return `<section class="screen dark"><div class="cam-top"><button class="round" data-a="back" aria-label="Close camera">${ico('close')}</button><div class="chip"><span class="sq" style="background:${col.hex}"></span><span style="flex:1"><b>${col.name}</b><span>Square ${i + 1} of ${card.size}</span></span><img src="assets/icons/check-circle.svg" width="19" height="19" alt="" id="ready" hidden></div></div>
-  <div class="finder"><video id="vid" playsinline autoplay muted></video><i></i><i></i><i></i><i></i></div>
-  <div class="zooms" id="zooms" role="group" aria-label="Zoom"></div>
-  <div class="cam-bot"><button class="shutter" data-a="shoot" aria-label="Take photo"></button><button class="flip" data-a="flip" aria-label="Switch camera">${ico('flip')}</button></div></section>`; };
-let stream = null, facing = 'environment', ZM = null, flipTurns = 0;
-async function startCam() {
-  stopCam(); drawZoom();                             // clear the zoom buttons until the new camera reports its range
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1920 } }, audio: false });
-    const v = document.getElementById('vid'); if (!v) return stopCam();
-    v.srcObject = stream; v.classList.toggle('mirror', facing === 'user'); await v.play().catch(() => {});
-    document.getElementById('ready')?.removeAttribute('hidden');
-    setupZoom(v);                                   // every (re)start of the camera begins at 1x
-  } catch (e) { go('camError', { reason: e?.name }, { replace: true }); }
-}
-function stopCam() { stream?.getTracks().forEach((t) => t.stop()); stream = null; if (ZM) cancelAnimationFrame(ZM.raf); ZM = null; }
-
-// Zoom. Where the browser exposes the camera's own zoom range it is used as reported, including below 1x.
-// Otherwise the rear camera gets a 1x to 3x digital zoom: the preview is scaled and the capture crops the same area.
-// A front camera with no zoom range gets no zoom and no buttons.
-function setupZoom(video) {
-  const track = stream.getVideoTracks()[0], caps = track.getCapabilities?.().zoom, hw = !!caps && caps.max > caps.min;
-  video.style.removeProperty('--z');
-  ZM = hw ? { hw, track, video, min: caps.min, max: caps.max, v: 1 } : facing === 'user' ? null : { hw, video, min: 1, max: 3, v: 1 };
-  if (ZM) setZoom(1); else drawZoom();
-}
-function setZoom(v) {
-  const z = ZM; if (!z) return;
-  z.v = Math.min(z.max, Math.max(z.min, v));
-  if (!z.hw) z.video.style.setProperty('--z', z.v);
-  else if (!z.busy) { const sent = z.v; z.busy = true; z.track.applyConstraints({ advanced: [{ zoom: sent }] }).catch(() => {}).finally(() => { z.busy = false; if (ZM === z && z.v !== sent) setZoom(z.v); }); }
-  drawZoom();
-}
-function zoomTo(target) {                           // quick buttons glide to their level
-  const z = ZM; if (!z) return; cancelAnimationFrame(z.raf);
-  const from = z.v, t0 = performance.now();
-  const step = (t) => { if (ZM !== z) return; const k = Math.min(1, (t - t0) / 260); setZoom(from + (target - from) * (1 - (1 - k) ** 3)); if (k < 1) z.raf = requestAnimationFrame(step); };
-  z.raf = requestAnimationFrame(step);
-}
-const zoomLabel = (n) => String(Math.round(n * 10) / 10) + 'x';
-function drawZoom() {
-  const el = document.getElementById('zooms'); if (!el) return;
-  const steps = ZM ? [0.5, 1, 2, 3].filter((s) => s >= ZM.min - 0.01 && s <= ZM.max + 0.01) : [];
-  if (steps.length < 2) { el.innerHTML = ''; return; }
-  const active = steps.filter((s) => s <= ZM.v + 0.001).pop() ?? steps[0];
-  el.innerHTML = steps.map((s) => { const t = zoomLabel(s === active ? ZM.v : s); return `<button data-a="zoomTo" data-z="${s}" aria-pressed="${s === active}" aria-label="Zoom ${t}">${t}</button>`; }).join('');
-}
-AFTER.camera = () => {
-  startCam();
-  const finder = root.querySelector('.finder'), pts = new Map(); let base = null;      // pinch to zoom
-  const gap = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
-  const down = (e) => { pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2 && ZM) { cancelAnimationFrame(ZM.raf); base = { d: gap() || 1, z: ZM.v }; } };
-  const move = (e) => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2 && base) setZoom(base.z * gap() / base.d); };
-  const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) base = null; };
-  finder.addEventListener('pointerdown', down); finder.addEventListener('pointermove', move);
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => finder.addEventListener(n, up));
-  return stopCam;
-};
-V.camError = (p) => { const none = p.reason === 'NotFoundError' || p.reason === 'OverconstrainedError';
-  return `<section class="screen dark" style="padding:0 24px 32px"><div class="cam-top" style="padding-left:0"><button class="round" data-a="back" aria-label="Close camera">${ico('close')}</button></div>
-  <h1 class="h-xl">${none ? "This device doesn't seem to have a camera" : "Colour Hunt can't use the camera yet"}</h1><p style="margin-top:20px;color:#d5d7e0">${none ? 'You can still add photos from your camera roll.' : "Camera access is turned off. To turn it on, open your phone's Settings, find Colour Hunt (or your browser), and allow Camera. Until then, you can add photos from your camera roll."}</p><div class="grow"></div>
-  ${btn('Choose from camera roll', 'pick', 'ondark', `data-d="${S.today}"`)}${btn('Close', 'back', 'quiet', 'style="color:#fff"')}</section>`; };
-V.review = (p) => { const card = todayCard(); return `<section class="screen" style="padding-bottom:77px"><div class="orb pastel"></div><h1 class="h-xl" style="margin-top:42px">Review</h1><p class="lead small" style="margin-top:38px">Review · Square ${nextEmpty(card) + 1} of ${card.size} · ${clock(p.at)}</p>
-  <div class="bigphoto" style="margin-top:52px"><img src="${p.url}" alt="The photo you just took"></div><div class="grow"></div><div class="stack" style="gap:13px">${btn('Add to card', 'keep')}${btn('Retake', 'back', 'second')}</div></section>`; };
-
 // ---------- 4 · upload + capture-date check ----------
-function pickPhoto(date) {
-  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
-  input.onchange = () => input.files[0] && handleFile(input.files[0], date);
-  input.click();
+// Photos come in through the phone itself. A plain image file input makes iPhone show its own menu
+// (Photo Library, Take Photo, Choose File); adding capture sends it straight to the phone's camera.
+function pickPhoto(date, camera = false) {
+  document.getElementById('filepick')?.remove();
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', id: 'filepick', hidden: true });
+  if (camera) input.setAttribute('capture', 'environment');
+  input.onchange = () => { const f = input.files[0]; input.remove(); if (f) handleFile(f, date, camera); };
+  document.body.appendChild(input); input.click();
 }
-async function handleFile(file, date) {
+const IMAGE_NAME = /\.(jpe?g|png|heic|heif|webp|gif|avif|tiff?|bmp)$/i;
+async function handleFile(file, date, camera = false) {
   {
     closeSheet();
-    const card = S.cards[date], taken = await captureDate(file), late = locked(card);
+    const card = S.cards[date], late = locked(card);
+    const pickAgain = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
+    if (!file.type.startsWith('image/') && !IMAGE_NAME.test(file.name || '')) return sheet(`<h2>That isn't a photo</h2><p>Colour Hunt can only add images. Your card hasn't changed.</p>${pickAgain}`);   // "Choose File" can return anything
+    let taken = await captureDate(file);
+    if (!taken && camera) taken = new Date();            // straight from the phone's camera: it was taken just now
     const thumb = `<img class="thumb" src="${URL.createObjectURL(file)}" alt="">`;
     const again = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
     const safe = `<div class="note">Nothing has happened to your photo. It's still in your camera roll.</div>`;
@@ -367,9 +291,9 @@ async function handleFile(file, date) {
     let blob;
     try { blob = await toSquare(file); } catch { return sheet(`<h2>We couldn't open that one</h2><p>It may be a kind of file Colour Hunt can't read, or it didn't finish loading. Your card hasn't changed.</p>${again}`); }
     try {
-      const i = await addPhoto(card, blob, taken.getTime(), 'roll');
+      const i = await addPhoto(card, blob, taken.getTime(), camera ? 'camera' : 'roll');
       if (late) { go('past', { date, newIdx: i }, { replace: cur().v === 'past' }); toast(`Added to your ${fmt(date)} card.`, `Taken at ${clock(taken)}`); }
-      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : toast('Added.', `Taken today at ${clock(taken)}`); }
+      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : camera ? toast("Added to today's card.", `${filled(card)} of ${card.size}`) : toast('Added.', `Taken today at ${clock(taken)}`); }
     } catch { saveFailed(blob); }
   }
 }
@@ -532,15 +456,8 @@ const A = {
   startHunting: async (el) => { S.settings.onboarded = true; S.settings.defaultSize = +el.dataset.n; S.settings.lastDay = S.today; await saveSettings(); const c = await ensureToday(); if (!filled(c) && c.size !== S.settings.defaultSize) { c.size = S.settings.defaultSize; c.slots = Array(c.size).fill(null); await saveCard(c); } go('today', {}, { reset: true }); },
   startDay: () => go('today', {}, { reset: true }),
   seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: prevDay(S.today) }); },
-  add: (el) => openAdd(S.cards[el.dataset.d] || todayCard(), el),
-  camera: (el) => openAdd(todayCard(), el),
-  popCamera: () => { closePopover(); go('camera'); },
-  popPick: (el) => { closePopover(); pickPhoto(el.dataset.d); },
-  toastAct: () => { const run = toastRun; toastRun = null; clearTimeout(toastTimer); document.querySelector('.toast')?.remove(); run?.(); },
-  flip: (el) => { flipTurns += 180; el.firstElementChild.style.transform = `rotate(${flipTurns}deg)`; facing = facing === 'user' ? 'environment' : 'user'; startCam(); },
-  zoomTo: (el) => zoomTo(+el.dataset.z),
-  shoot: async () => { const v = document.getElementById('vid'); if (!v?.videoWidth) return; const blob = await toSquare(v, { mirror: facing === 'user', zoom: ZM && !ZM.hw ? ZM.v : 1 }); S.shot = blob; go('review', { url: URL.createObjectURL(blob), at: Date.now() }); },
-  keep: async () => { const card = todayCard(); try { const i = await addPhoto(card, S.shot, Date.now(), 'camera'); go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : toast("Added to today's card.", `${filled(card)} of ${card.size}`); } catch { saveFailed(S.shot); } },
+  add: (el) => openAdd(S.cards[el.dataset.d] || todayCard()),
+  camera: () => openAdd(todayCard(), true),
   pick: (el) => pickPhoto(el.dataset.d),
   edit: () => { ED = { msg: '', swap: null, tray: null }; go('edit'); },
   doneEdit: () => go('today', {}, { reset: true }),
@@ -578,7 +495,7 @@ const A = {
   setupSheet, makeBackup, pickBackup, doRestore,
 };
 document.addEventListener('click', (e) => { if (S.justDragged) return; const el = e.target.closest('[data-a]'); if (!el || el.disabled || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el, e); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeSheet(); closePopover(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
 // ---------- boot ----------
 addEventListener('online', () => { S.online = true; if (cur()?.v === 'today') render(); });
