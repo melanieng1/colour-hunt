@@ -1,5 +1,6 @@
 import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, colourFor, inkOn, hsl, familyOf, toHex,
   db, uid, captureDate, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
+import { markSVG, iconSVG, INK } from './mark.js';
 
 // ---------- state ----------
 const S = { settings: {}, cards: {}, photos: {}, swatches: [], today: dayKey(), stack: [], online: navigator.onLine, storage: null, installPrompt: null };
@@ -15,7 +16,9 @@ const SIZES = { 'nav-home': 24, 'nav-cards': 24, 'nav-library': 24, 'nav-account
 const ico = (n, cls = '') => `<i class="ic ${cls}" aria-hidden="true" style="-webkit-mask-image:url(assets/icons/${n}.svg);mask-image:url(assets/icons/${n}.svg);width:${SIZES[n] || 22}px;height:${SIZES[n] || 22}px"></i>`;
 const backBtn = (a = 'back') => `<button class="back" data-a="${a}" aria-label="Back"><img src="assets/icons/back.svg" width="44" height="44" alt=""></button>`;
 const bar = (title, right = '', a = 'back') => `<header class="bar">${backBtn(a)}<h1>${esc(title)}</h1>${right || '<span></span>'}</header>`;
-const top = (tag = '') => `<header class="top"><div class="word">colour hunt</div>${tag ? `<div class="step-tag">${tag}</div>` : ''}</header>`;
+// App screens show the mark, centred, with the dot in today's colour. Onboarding steps keep the wordmark beside their step tag.
+const top = (tag = '') => tag ? `<header class="top"><div class="word">colour hunt</div><div class="step-tag">${tag}</div></header>`
+  : `<header class="top logo"><span role="img" aria-label="Colour Hunt">${markSVG(colourFor(S.today).hex, { size: 30 })}</span></header>`;
 const btn = (label, a, cls = '', extra = '') => `<button class="btn ${cls}" data-a="${a}" ${extra}>${label}</button>`;
 const rowBtn = (icon, title, sub, a, extra = '') => `<button class="row" data-a="${a}" ${extra}><span class="rico">${ico(icon)}</span><span class="rt"><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</span>${ico('chevron', 'chev')}</button>`;
 
@@ -50,9 +53,15 @@ function render() {
   closeSheet();
   const day = colourFor(S.today);
   root.style.setProperty('--day', day.hex); root.style.setProperty('--cam-ink', inkOn(day.hex));
+  setTabIcon(day.hex);
   root.innerHTML = V[v](p || {});
   window.scrollTo(0, 0);
   if (AFTER[v]) cleanup = AFTER[v](p || {}) || null;
+}
+let tabIconFor = null;                      // the browser-tab icon follows today's colour; it is only replaced when the colour changes
+function setTabIcon(hex) {
+  if (hex === tabIconFor) return; tabIconFor = hex;
+  const link = document.querySelector('link[rel="icon"]'); if (link) link.href = 'data:image/svg+xml,' + encodeURIComponent(iconSVG(hex, { size: 64, round: true }));
 }
 function go(v, p, opts = {}) { if (opts.reset) S.stack = []; if (opts.replace) S.stack.pop(); S.stack.push({ v, p }); render(); }
 function back() { if (S.stack.length > 1) S.stack.pop(); else S.stack = [{ v: 'today' }]; render(); }
@@ -125,7 +134,7 @@ function cardHTML(card, o = {}) {
 const dayRow = (col, right) => `<div class="dayrow"><div class="orb-40" style="background:${col.hex}"></div><div><div class="name">${col.name}</div><div class="mono">${col.hex}</div></div>${right}</div>`;
 const tiles = (chosen, a) => `<div class="tiles">${[9, 12, 15].map((n) => `<button class="tile" data-a="${a}" data-n="${n}" aria-pressed="${n === chosen}">${ico('check', 'tick')}<span class="mini">${'<i></i>'.repeat(n)}</span><b>${n}</b>${n === chosen ? 'chosen' : 'photos'}</button>`).join('')}</div>`;
 const howSteps = () => `<div class="steps">${[['Everyone gets the same colour', 'A new one arrives every day at midnight.'], ['Fill a card with photos of it', '9, 12 or 15 squares. The card builds itself as you add photos.'], ['Keep it, or share it', 'A finished card is a keepsake. No likes, no scores.']].map(([t, s], i) => `<div class="step"><div class="n">${i + 1}</div><div class="tx"><b>${t}</b><span>${s}</span></div></div>`).join('')}</div>`;
-const appIcon = () => `<span class="appicon" aria-hidden="true">${'<i></i>'.repeat(9)}</span>`;
+const appIcon = () => `<span class="appicon" aria-hidden="true">${markSVG(COLOURS[0].hex, { size: 42, ink: INK })}</span>`;   // the installed icon, as it appears on the Home Screen
 
 // ---------- 1 · onboarding ----------
 V.welcome = () => `<section class="screen" style="padding-bottom:45px"><p class="step-tag center" style="margin-top:117px">A daily photo game</p><h1 class="word hero">colour<br>hunt</h1><div class="orb-welcome"></div>

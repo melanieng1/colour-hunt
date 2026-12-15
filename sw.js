@@ -1,7 +1,7 @@
 // Colour Hunt service worker: keeps the app shell on the phone so it opens without a connection.
-const CACHE = 'colour-hunt-v4';
+const CACHE = 'colour-hunt-v5';
 const ICONS = ['arrow', 'back', 'camera', 'check-circle', 'check', 'chevron', 'clock', 'close', 'dropper', 'export', 'flip', 'gallery', 'info', 'lock', 'nav-account', 'nav-camera', 'nav-cards', 'nav-home', 'nav-library', 'next-empty', 'phone', 'plus', 'restore', 'share', 'tray'];
-const SHELL = ['./', 'index.html', 'css/styles.css', 'js/app.js', 'js/util.js', 'manifest.webmanifest', 'assets/icon.svg', 'assets/icon-180.png', 'assets/icon-192.png', 'assets/icon-512.png', ...ICONS.map((n) => `assets/icons/${n}.svg`)];
+const SHELL = ['./', 'index.html', 'css/styles.css', 'js/app.js', 'js/util.js', 'js/mark.js', 'manifest.webmanifest', 'assets/icon.svg', 'assets/icon-180.png', 'assets/icon-192.png', 'assets/icon-512.png', ...ICONS.map((n) => `assets/icons/${n}.svg`)];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
