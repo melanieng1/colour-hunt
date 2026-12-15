@@ -50,6 +50,16 @@ export const inkOn = (hex) => { const [r, g, b] = rgb(hex); return (r * 299 + g 
 // ---------- colour maths ----------
 export const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 export const toHex = (r, g, b) => '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+// Camera button: a radial gradient from today's colour, lighter in the middle and darker at the edge.
+// If white would not stand out against the lighter stop (under 3:1), the whole gradient is darkened until it does.
+const lum = (hex) => { const [r, g, b] = rgb(hex).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const fromHsl = (h, s, l) => { const f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); }; return toHex(f(0), f(8), f(4)); };
+const shade = (hex, t) => { const [h, s, l] = hsl(hex); return fromHsl(h, s, t > 0 ? l + (1 - l) * t : l * (1 + t)); };   // t > 0 lightens, t < 0 darkens, hue and saturation kept
+export function camGradient(hex) {
+  let base = hex;
+  for (let i = 0; i < 20 && 1.05 / (lum(shade(base, 0.2)) + 0.05) < 3; i++) base = shade(base, -0.08);
+  return [shade(base, 0.2), shade(base, -0.2)];
+}
 export function hsl(hex) {
   const [r, g, b] = rgb(hex).map((v) => v / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
   if (!d) return [0, 0, l];
