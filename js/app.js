@@ -1,5 +1,5 @@
 import { COLOURS, FAMILIES, FAMILY_DOT, HINTS, SITE, EXPORT_H, dayKey, keyDate, fmt, weekday, clock, timeLeft, msToMidnight, prevDay, colourFor, inkOn, hsl, familyOf, toHex,
-  db, uid, captureDate, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
+  db, uid, readDates, looksFresh, toSquare, photoURL, dropURL, blobToData, dataToBlob, loadImg, renderExport } from './util.js';
 import { markSVG } from './mark.js';
 
 // ---------- state ----------
@@ -246,12 +246,12 @@ async function deleteFromCard(card, i) {
   } });
 }
 
-function openAdd(card, camera = false) {
+function openAdd(card) {
   if (needsInstall()) return sheet(`<h2>One thing before your first photo</h2><p>Safari can clear photos kept by websites. Add Colour Hunt to your Home Screen and your cards stay on this phone.</p><div class="note"><b style="color:var(--ink);font-weight:500">Share</b>, then <b style="color:var(--ink);font-weight:500">Add to Home Screen</b>, then <b style="color:var(--ink);font-weight:500">Add</b>. After that, open Colour Hunt from its icon.</div>${btn('Show me how', 'go', '', 'data-v="iphone" data-about="1"')}${btn('Not now', 'closeSheet', 'quiet')}`);
   const i = nextEmpty(card);
   if (i < 0) return toast('This card is full.', 'Make it bigger or swap a photo in Edit card');
   if (locked(card)) return sheet(`<h2 class="sm">Add a late photo</h2><p>This card is from ${fmt(card.date)}. Choose a photo you took that day and it will fill the next empty square.</p><div class="rows">${rowBtn('gallery', 'Choose from camera roll', `Find a photo from ${fmt(card.date)}`, 'pick', `data-d="${card.date}"`)}</div>${btn('Cancel', 'closeSheet', 'quiet')}`);
-  pickPhoto(card.date, camera);
+  pickPhoto(card.date);
 }
 async function addPhoto(card, blob, takenAt, source) {
   const id = uid(), i = nextEmpty(card), photo = { id, date: card.date, blob, takenAt, source };
@@ -266,34 +266,38 @@ function saveFailed(blob) {
 
 // ---------- 4 · upload + capture-date check ----------
 // Photos come in through the phone itself. A plain image file input makes iPhone show its own menu
-// (Photo Library, Take Photo, Choose File); adding capture sends it straight to the phone's camera.
-function pickPhoto(date, camera = false) {
+// (Photo Library, Take Photo, Choose File). The plus square, the Add photo button and the nav camera button
+// all use this one entry point.
+function pickPhoto(date) {
   document.getElementById('filepick')?.remove();
   const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', id: 'filepick', hidden: true });
-  if (camera) input.setAttribute('capture', 'environment');
-  input.onchange = () => { const f = input.files[0]; input.remove(); if (f) handleFile(f, date, camera); };
+  input.onchange = () => { const f = input.files[0]; input.remove(); if (f) handleFile(f, date); };
   document.body.appendChild(input); input.click();
 }
 const IMAGE_NAME = /\.(jpe?g|png|heic|heif|webp|gif|avif|tiff?|bmp)$/i;
-async function handleFile(file, date, camera = false) {
+async function handleFile(file, date) {
   {
     closeSheet();
     const card = S.cards[date], late = locked(card);
     const pickAgain = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
     if (!file.type.startsWith('image/') && !IMAGE_NAME.test(file.name || '')) return sheet(`<h2>That isn't a photo</h2><p>Colour Hunt can only add images. Your card hasn't changed.</p>${pickAgain}`);   // "Choose File" can return anything
-    let taken = await captureDate(file);
-    if (!taken && camera) taken = new Date();            // straight from the phone's camera: it was taken just now
+    // The date is read from the original file, before any resizing. A photo with no date that has just come from
+    // the phone's camera is trusted as taken now; anything else without a date is turned away.
+    const { dates, best } = await readDates(file), fresh = !best && looksFresh(file), taken = best || (fresh ? new Date() : null);
+    const seen = { name: file.name, type: file.type, size: file.size, lastModified: new Date(file.lastModified).toString(), dates: Object.fromEntries(Object.entries(dates).map(([k, d]) => [k, String(d)])), fresh };
+    console.info('[Colour Hunt] photo received', seen);
+    const details = `<details class="small grey"><summary>What the app received</summary>${esc(file.name || '(no name)')} · ${esc(file.type || 'no type')} · ${mb(file.size)}<br>File time: ${esc(new Date(file.lastModified).toLocaleString())}<br>Dates found: ${Object.keys(dates).length ? esc(Object.entries(dates).map(([k, d]) => `${k} ${d instanceof Date ? d.toLocaleString() : d}`).join('; ')) : 'none'}</details>`;
     const thumb = `<img class="thumb" src="${URL.createObjectURL(file)}" alt="">`;
     const again = `${btn('Choose another', 'pick', '', `data-d="${date}"`)}${btn('Close', 'closeSheet', 'quiet')}`;
     const safe = `<div class="note">Nothing has happened to your photo. It's still in your camera roll.</div>`;
-    if (!taken) return sheet(`${thumb}<h2>We can't tell when this was taken</h2><p>Screenshots and saved images often don't carry a date, so this one can't go on ${late ? 'this' : "today's"} card.</p>${safe}${again}`);
+    if (!taken) return sheet(`${thumb}<h2>We can't tell when this was taken</h2><p>Screenshots and saved images often don't carry a date, so this one can't go on ${late ? 'this' : "today's"} card.</p>${safe}${details}${again}`);
     if (dayKey(taken) !== date) return sheet(`${thumb}<h2>This one's from another day</h2><p>It was taken on ${fmt(dayKey(taken))}. ${late ? `This card only takes photos from ${fmt(date)}.` : `Today's card only takes photos from today, ${fmt(date)}.`}</p>${safe}${again}`);
     let blob;
     try { blob = await toSquare(file); } catch { return sheet(`<h2>We couldn't open that one</h2><p>It may be a kind of file Colour Hunt can't read, or it didn't finish loading. Your card hasn't changed.</p>${again}`); }
     try {
-      const i = await addPhoto(card, blob, taken.getTime(), camera ? 'camera' : 'roll');
+      const i = await addPhoto(card, blob, taken.getTime(), fresh ? 'camera' : 'roll');
       if (late) { go('past', { date, newIdx: i }, { replace: cur().v === 'past' }); toast(`Added to your ${fmt(date)} card.`, `Taken at ${clock(taken)}`); }
-      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : camera ? toast("Added to today's card.", `${filled(card)} of ${card.size}`) : toast('Added.', `Taken today at ${clock(taken)}`); }
+      else { go('today', { newIdx: i }, { reset: true }); filled(card) === card.size ? toast('Card complete.', `All ${card.size} squares`) : fresh ? toast("Added to today's card.", `${filled(card)} of ${card.size}`) : toast('Added.', `Taken today at ${clock(taken)}`); }
     } catch { saveFailed(blob); }
   }
 }
@@ -457,7 +461,7 @@ const A = {
   startDay: () => go('today', {}, { reset: true }),
   seeYesterday: () => { S.stack = [{ v: 'today' }]; go('past', { date: prevDay(S.today) }); },
   add: (el) => openAdd(S.cards[el.dataset.d] || todayCard()),
-  camera: () => openAdd(todayCard(), true),
+  camera: () => openAdd(todayCard()),
   pick: (el) => pickPhoto(el.dataset.d),
   edit: () => { ED = { msg: '', swap: null, tray: null }; go('edit'); },
   doneEdit: () => go('today', {}, { reset: true }),

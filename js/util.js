@@ -95,36 +95,52 @@ export const db = {
 };
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-// ---------- capture date (EXIF DateTimeOriginal) ----------
-export async function captureDate(file) {
+
+// ---------- capture date ----------
+// Every date the photo carries, read from the original file before anything is resized or converted.
+// JPEG and HEIC are both covered: the Exif block is found by walking JPEG segments or, in other containers,
+// by its signature. XMP dates are read too. Times are the wall-clock time where the photo was taken.
+export async function readDates(file) {
+  const dates = {};
   try {
-    const v = new DataView(await file.slice(0, 1024 * 1024).arrayBuffer());
-    if (v.getUint16(0) === 0xffd8) {                     // JPEG: walk the segments to the Exif block
+    const buf = await file.slice(0, 1024 * 1024).arrayBuffer(), v = new DataView(buf);
+    let tiff = -1;
+    if (v.getUint16(0) === 0xffd8) {
       for (let o = 2; o + 4 < v.byteLength;) {
         const mk = v.getUint16(o), len = v.getUint16(o + 2);
         if ((mk & 0xff00) !== 0xff00) break;
-        if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966) return tiffDate(v, o + 10);
+        if (mk === 0xffe1 && v.getUint32(o + 4) === 0x45786966) { tiff = o + 10; break; }
         o += 2 + len;
       }
-      return null;
+    } else {
+      for (let o = 0; o + 14 < v.byteLength && tiff < 0; o++) {
+        if (v.getUint32(o) === 0x45786966 && v.getUint16(o + 4) === 0 && [0x4949, 0x4d4d].includes(v.getUint16(o + 6))) tiff = o + 6;
+      }
     }
-    // HEIC and other containers: find the Exif block by its signature ("Exif\0\0" followed by a TIFF header)
-    for (let o = 0; o + 14 < v.byteLength; o++) {
-      if (v.getUint32(o) === 0x45786966 && v.getUint16(o + 4) === 0) { const bo = v.getUint16(o + 6); if (bo === 0x4949 || bo === 0x4d4d) { const d = tiffDate(v, o + 6); if (d) return d; } }
+    if (tiff >= 0) { try { Object.assign(dates, tiffDates(v, tiff)); } catch { /* damaged Exif block */ } }
+    const text = new TextDecoder('latin1').decode(buf);
+    for (const [name, tag] of [['XMP DateTimeOriginal', 'exif:DateTimeOriginal'], ['XMP CreateDate', 'xmp:CreateDate'], ['XMP DateCreated', 'photoshop:DateCreated']]) {
+      const m = text.match(new RegExp(tag + '(?:="|>)(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2})(?::(\\d{2}))?'));
+      if (m && m[1] !== '0000') dates[name] = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
     }
-  } catch { /* unreadable: treated as no date */ }
-  return null;
+  } catch { /* unreadable: no dates */ }
+  const best = dates.DateTimeOriginal || dates.CreateDate || dates['XMP DateTimeOriginal'] || dates['XMP CreateDate'] || dates['XMP DateCreated'] || dates.DateTime || null;
+  return { dates, best };
 }
-function tiffDate(v, t) {
+function tiffDates(v, t) {
   const le = v.getUint16(t) === 0x4949, u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
   const ifd = (off) => { const out = {}; for (let i = 0, n = u16(t + off); i < n; i++) { const e = t + off + 2 + i * 12; out[u16(e)] = u32(e + 8); } return out; };
-  const exif = ifd(u32(t + 4))[0x8769]; if (!exif) return null;
-  const tags = ifd(exif), at = tags[0x9003] ?? tags[0x9004]; if (at == null) return null;
-  let s = ''; for (let i = 0; i < 19; i++) s += String.fromCharCode(v.getUint8(t + at + i));
-  const m = s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
-  if (!m || m[1] === '0000') return null;
-  return new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  const str = (at, n) => { let s = ''; for (let i = 0; i < n; i++) { const c = v.getUint8(t + at + i); if (!c) break; s += String.fromCharCode(c); } return s; };
+  const date = (at) => { if (at == null) return null; const m = str(at, 19).match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/); return m && m[1] !== '0000' ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null; };
+  const out = {}, put = (k, d) => { if (d) out[k] = d; };
+  const ifd0 = ifd(u32(t + 4)); put('DateTime', date(ifd0[0x0132]));
+  if (ifd0[0x8769]) { const ex = ifd(ifd0[0x8769]); put('DateTimeOriginal', date(ex[0x9003])); put('CreateDate', date(ex[0x9004])); if (ex[0x9011] != null) { const z = str(ex[0x9011], 6); if (/^[+-]\d\d:\d\d$/.test(z)) out.OffsetTimeOriginal = z; } }
+  return out;
 }
+// A photo with no date that has just come from the phone's camera. iPhone hands a new capture to the page as
+// "image.jpg" (or .heic) stamped with the current time; a library photo, screenshot or saved file keeps its own name.
+export const FRESH_MS = 5 * 60 * 1000;
+export const looksFresh = (file, now = Date.now()) => /^image\.(jpe?g|heic|heif)$/i.test(file.name || '') && now - file.lastModified < FRESH_MS && file.lastModified - now < 60 * 1000;
 
 // ---------- images ----------
 // Centre-crop a picked photo to a square JPEG. The phone's EXIF orientation is applied, so photos are never saved sideways.
