@@ -22,8 +22,9 @@ All paths are relative, so the app works from a sub-path such as `/colour-hunt/`
 - `index.html` – page shell
 - `js/app.js` – screens, navigation and actions
 - `js/util.js` – storage, daily colour, capture-date check, colour families, card export
-- `js/mark.js` – the viewfinder mark; single source for the header logo, the browser-tab icon and the app icon files
-- `tools/make-icons.py` – regenerates `assets/icon.svg` and the PNG app icons from the mark (macOS)
+- `js/mark.js` – the header mark, with its dot in today's colour
+- `assets/brand/` – source artwork: `app-icon.svg` (the pastel orb app icon) and `mark.svg` (the viewfinder mark with a rainbow dot, transparent)
+- `tools/make-icons.py` – exports the PNG app icons from `assets/brand/app-icon.svg` (macOS)
 - `css/styles.css` – design tokens and components from the Figma file
 - `assets/` – app icon and Figma icons
 - `sw.js`, `manifest.webmanifest` – offline support and install
